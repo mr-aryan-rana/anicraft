@@ -79,7 +79,14 @@ pub enum Turn {
     /// object; Anthropic: the content blocks), sent back unchanged: some services attach what
     /// they need again to it (Gemini's thought signatures on tool calls), and refuse the next
     /// request without it.
-    Assistant { text: String, calls: Vec<Call>, raw: Option<Value> },
+    Assistant {
+        text: String,
+        calls: Vec<Call>,
+        raw: Option<Value>,
+        /// The tokens this turn used, when the service said.
+        #[serde(default)]
+        usage: Option<Usage>,
+    },
     /// The answers to the previous assistant turn's calls, in the same order.
     Results(Vec<ToolOut>),
     /// Something the window says in the conversation (a service's error); never sent.
@@ -92,6 +99,52 @@ pub struct Reply {
     pub calls: Vec<Call>,
     /// The message as sent (see `Turn::Assistant`).
     pub raw: Option<Value>,
+    /// The tokens it used, when the service said.
+    pub usage: Option<Usage>,
+}
+
+/// Tokens a turn used: read and written, and of those written the ones spent thinking (when the
+/// service counts them apart). `total` is for a service that gives only a total.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Usage {
+    #[serde(default)]
+    pub input: u64,
+    #[serde(default)]
+    pub output: u64,
+    #[serde(default)]
+    pub thinking: u64,
+    #[serde(default)]
+    pub total: u64,
+}
+
+impl Usage {
+    /// Two turns' tokens together.
+    pub fn add(self, o: Usage) -> Usage {
+        Usage { input: self.input + o.input, output: self.output + o.output, thinking: self.thinking + o.thinking, total: self.total + o.total }
+    }
+
+    /// Everything counted.
+    pub fn all(self) -> u64 {
+        (self.input + self.output).max(self.total)
+    }
+}
+
+/// A token count in a reply, wherever the service put it.
+fn count(v: &Value, path: &str) -> u64 {
+    v.pointer(path).and_then(Value::as_u64).unwrap_or(0)
+}
+
+/// OpenAI's `usage` (and the services that copy it): prompt, completion, reasoning tokens.
+fn usage_openai(v: &Value) -> Option<Usage> {
+    v.get("usage")?;
+    Some(Usage { input: count(v, "/usage/prompt_tokens"), output: count(v, "/usage/completion_tokens"), thinking: count(v, "/usage/completion_tokens_details/reasoning_tokens"), total: count(v, "/usage/total_tokens") })
+}
+
+/// Anthropic's `usage`: input (with what came from its cache) and output tokens.
+pub fn usage_anthropic(v: &Value) -> Option<Usage> {
+    v.get("usage")?;
+    let input = count(v, "/usage/input_tokens") + count(v, "/usage/cache_read_input_tokens") + count(v, "/usage/cache_creation_input_tokens");
+    Some(Usage { input, output: count(v, "/usage/output_tokens"), thinking: 0, total: 0 })
 }
 
 fn agent() -> ureq::Agent {
@@ -315,7 +368,7 @@ fn openai_messages(system: &str, turns: &[Turn], pictures_ok: bool) -> Vec<Value
                 }
             }
             Turn::Assistant { raw: Some(raw), .. } => out.push(raw.clone()),
-            Turn::Assistant { text, calls, raw: None } => {
+            Turn::Assistant { text, calls, raw: None, .. } => {
                 let mut m = json!({"role": "assistant", "content": if text.is_empty() { Value::Null } else { Value::String(text.clone()) }});
                 if !calls.is_empty() {
                     m["tool_calls"] = calls.iter().map(|c| json!({"id": c.id, "type": "function", "function": {"name": c.name, "arguments": c.args.to_string()}})).collect();
@@ -354,7 +407,7 @@ fn anthropic_messages(turns: &[Turn], pictures_ok: bool) -> Vec<Value> {
                 out.push(json!({"role": "user", "content": content}));
             }
             Turn::Assistant { raw: Some(raw), .. } => out.push(json!({"role": "assistant", "content": raw})),
-            Turn::Assistant { text, calls, raw: None } => {
+            Turn::Assistant { text, calls, raw: None, .. } => {
                 let mut blocks = Vec::new();
                 if !text.is_empty() {
                     blocks.push(json!({"type": "text", "text": text}));
@@ -439,7 +492,7 @@ pub fn chat(s: &Service, system: &str, turns: &[Turn], tools: &Value) -> Result<
                 m.retain(|_, v| !v.is_null());
                 m.insert("role".into(), Value::String("assistant".into()));
             }
-            Ok(Reply { text, calls, raw: Some(raw) })
+            Ok(Reply { text, calls, raw: Some(raw), usage: usage_openai(&v) })
         }
         Protocol::Anthropic => {
             let body = json!({"model": s.model, "max_tokens": MAX_TOKENS, "system": system, "messages": anthropic_messages(turns, s.pictures), "tools": tools_for(s.protocol, tools)});
@@ -462,7 +515,7 @@ pub fn chat(s: &Service, system: &str, turns: &[Turn], tools: &Value) -> Result<
                     _ => {}
                 }
             }
-            Ok(Reply { text, calls, raw: v.get("content").cloned() })
+            Ok(Reply { text, calls, raw: v.get("content").cloned(), usage: usage_anthropic(&v) })
         }
     }
 }
@@ -474,7 +527,7 @@ mod tests {
     fn conversation() -> Vec<Turn> {
         vec![
             Turn::user("draw a ball"),
-            Turn::Assistant { text: String::new(), calls: vec![Call { id: "c1".into(), name: "anicraft_render".into(), args: json!({}) }], raw: None },
+            Turn::Assistant { text: String::new(), calls: vec![Call { id: "c1".into(), name: "anicraft_render".into(), args: json!({}) }], raw: None, usage: None },
             Turn::Results(vec![ToolOut { call_id: "c1".into(), text: "Frame 0".into(), is_error: false, png: Some("AAAA".into()) }]),
         ]
     }
@@ -508,7 +561,7 @@ mod tests {
     #[test]
     fn the_models_own_message_goes_back_unchanged() {
         let raw = json!({"role": "assistant", "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "anicraft_document", "arguments": "{}"}, "extra_content": {"google": {"thought_signature": "SIG"}}}]});
-        let turns = vec![Turn::user("hi"), Turn::Assistant { text: String::new(), calls: vec![], raw: Some(raw) }, Turn::Note("a problem".into())];
+        let turns = vec![Turn::user("hi"), Turn::Assistant { text: String::new(), calls: vec![], raw: Some(raw), usage: None }, Turn::Note("a problem".into())];
         let sent = serde_json::to_string(&openai_messages("sys", &turns, true)).unwrap();
         assert!(sent.contains("SIG") && !sent.contains("a problem"));
         let sent = serde_json::to_string(&anthropic_messages(&turns, true)).unwrap();
@@ -544,6 +597,16 @@ mod tests {
             if tries < 2 { Err(ureq::Error::HostNotFound) } else { Ok(()) }
         });
         assert!(r.is_ok() && tries == 2, "a lookup that fails once then works goes through");
+    }
+
+    /// The tokens a reply used are read whichever way the service writes them.
+    #[test]
+    fn token_usage_is_read_from_each_shape() {
+        let o = json!({"usage": {"prompt_tokens": 1200, "completion_tokens": 300, "total_tokens": 1500, "completion_tokens_details": {"reasoning_tokens": 120}}});
+        assert_eq!(usage_openai(&o), Some(Usage { input: 1200, output: 300, thinking: 120, total: 1500 }));
+        let a = json!({"usage": {"input_tokens": 10, "cache_read_input_tokens": 990, "output_tokens": 50}});
+        assert_eq!(usage_anthropic(&a).map(Usage::all), Some(1050));
+        assert_eq!(usage_openai(&json!({})), None);
     }
 
     #[test]

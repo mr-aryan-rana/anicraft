@@ -1,3 +1,5 @@
+> **Branch `feat/ai-assistant`:** adds an AI Assistant panel to AniCraft. What was built and fixed: [AI-ASSISTANT.md](AI-ASSISTANT.md).
+
 <p align="center">
   <a href="https://getartcraft.com/">
     <picture>

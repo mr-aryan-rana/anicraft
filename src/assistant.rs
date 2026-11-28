@@ -16,7 +16,7 @@
 use crate::a11y::Named;
 use crate::app::App;
 use crate::assistant_keys::{self as keys, Settings};
-use crate::assistant_net::{self as net, Call, Picture, Reply, Service, ToolOut, Turn};
+use crate::assistant_net::{self as net, Call, Picture, Reply, Service, ToolOut, Turn, Usage};
 use crate::dock::Panel;
 use crate::icons::Icon;
 use crate::theme::{T, Type, text};
@@ -68,6 +68,8 @@ pub struct Assistant {
     attached: Vec<Picture>,
     /// An image file being picked, and where it comes.
     picking: Option<Receiver<Option<Result<Picture, String>>>>,
+    /// When the exchange under way started (the timer beside "Thinking…").
+    started: Option<std::time::Instant>,
     /// Stops the app (Claude Code, Codex, Gemini CLI) answering now.
     cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
     /// Each app's installed and newest versions, once looked up (by service id).
@@ -343,6 +345,7 @@ impl Assistant {
         self.turns.push(Turn::User { text: message, context, pictures: std::mem::take(&mut self.attached) });
         self.unsaved = true;
         self.show_history = false;
+        self.started = Some(std::time::Instant::now());
         self.input.clear();
         self.rounds = 0;
         self.notice = None;
@@ -369,7 +372,7 @@ impl Assistant {
         let (tx, rx) = channel();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let answer = crate::assistant_cli::run(id, &program, &svc.model, prompt, &images, cancel).map(|a| crate::assistant_cli::reply(&a, round));
+            let answer = crate::assistant_cli::run(id, &program, &svc.model, prompt, &images, cancel).map(|(a, usage)| crate::assistant_cli::reply(&a, round, usage));
             let _ = tx.send(answer);
             ctx.request_repaint();
         });
@@ -880,7 +883,7 @@ fn poll_tab(app: &mut App, ctx: &egui::Context, i: usize) {
                 a.waiting = None;
                 let done = reply.calls.is_empty();
                 a.queue = reply.calls.iter().cloned().collect();
-                a.turns.push(Turn::Assistant { text: reply.text, calls: reply.calls, raw: reply.raw });
+                a.turns.push(Turn::Assistant { text: reply.text, calls: reply.calls, raw: reply.raw, usage: reply.usage });
                 a.unsaved = true;
                 a.rounds += 1;
                 if done {
@@ -1946,11 +1949,48 @@ fn answer_header(ui: &mut egui::Ui, p: &'static Provider) {
     });
 }
 
+/// What the assistant is doing, as chat apps show it: the words with dots that come and go and
+/// a gentle pulse, and the seconds so far ("Thinking… 12s").
+fn working_label(ui: &mut egui::Ui, what: &str, since: Option<std::time::Instant>) {
+    let t = ui.input(|i| i.time);
+    let dots = ".".repeat(((t * 2.5) as usize) % 4);
+    let pulse = 0.6 + 0.4 * (((t * 3.0).sin() * 0.5 + 0.5) as f32);
+    let secs = since.map(|s| s.elapsed().as_secs()).unwrap_or(0);
+    let line = if secs > 0 { format!("{what}{dots:<3} {secs}s") } else { format!("{what}{dots}") };
+    ui.label(text(Type::Caption, line).color(T.text_dim.gamma_multiply(pulse)));
+    ui.ctx().request_repaint_after(std::time::Duration::from_millis(120));
+}
+
+/// A token count as people read it: 1,234.
+fn thousands(n: u64) -> String {
+    let s = n.to_string();
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// The tokens an answer used, for the line under it.
+fn usage_line(u: Usage) -> String {
+    if u.input + u.output == 0 {
+        return tr!("{count} tokens", count = thousands(u.total));
+    }
+    if u.thinking > 0 {
+        tr!("{input} in · {output} out ({thinking} thinking)", input = thousands(u.input), output = thousands(u.output), thinking = thousands(u.thinking))
+    } else {
+        tr!("{input} in · {output} out", input = thousands(u.input), output = thousands(u.output))
+    }
+}
+
 /// One thing the conversation shows: a message of yours, the AI's whole answer to it (every
 /// round of tools and text, under one header), or a problem.
 enum Block<'a> {
     Mine(&'a str, &'a [Picture]),
-    Answer { texts: Vec<&'a str>, calls: Vec<&'a Call>, failed: Vec<&'a ToolOut> },
+    Answer { texts: Vec<&'a str>, calls: Vec<&'a Call>, failed: Vec<&'a ToolOut>, usage: Option<Usage> },
     Problem(&'a str),
 }
 
@@ -1962,11 +2002,14 @@ fn blocks(turns: &[Turn]) -> Vec<Block<'_>> {
         match t {
             Turn::User { text: said, pictures, .. } => out.push(Block::Mine(said, pictures)),
             Turn::Note(said) => out.push(Block::Problem(said)),
-            Turn::Assistant { text: said, calls, .. } => {
+            Turn::Assistant { text: said, calls, usage: used, .. } => {
                 if !matches!(out.last(), Some(Block::Answer { .. })) {
-                    out.push(Block::Answer { texts: Vec::new(), calls: Vec::new(), failed: Vec::new() });
+                    out.push(Block::Answer { texts: Vec::new(), calls: Vec::new(), failed: Vec::new(), usage: None });
                 }
-                if let Some(Block::Answer { texts, calls: all, .. }) = out.last_mut() {
+                if let Some(Block::Answer { texts, calls: all, usage, .. }) = out.last_mut() {
+                    if let Some(u) = used {
+                        *usage = Some(usage.unwrap_or_default().add(*u));
+                    }
                     if !said.trim().is_empty() {
                         texts.push(said.trim());
                     }
@@ -2017,7 +2060,7 @@ fn conversation(a: &mut Assistant, ui: &mut egui::Ui, height: f32, send: &mut bo
                         });
                     });
                 }
-                Block::Answer { texts, calls, failed } => {
+                Block::Answer { texts, calls, failed, usage } => {
                     ui.add_space(10.0);
                     answer_header(ui, a.prov());
                     if !calls.is_empty() {
@@ -2036,24 +2079,27 @@ fn conversation(a: &mut Assistant, ui: &mut egui::Ui, height: f32, send: &mut bo
                         rich(ui, said);
                     }
                     // Still working on this answer: say so under it, not as another answer.
-                    if busy && i == last {
-                        ui.horizontal(|ui| {
-                            ui.spinner();
-                            ui.label(text(Type::Caption, if a.queue.is_empty() { tr!("Thinking…") } else { tr!("Working on your document…") }));
-                        });
-                    } else if !texts.is_empty() || !calls.is_empty() {
+                    let working = busy && i == last;
+                    if working {
+                        working_label(ui, if a.queue.is_empty() { tr!("Thinking") } else { tr!("Working on your document") }, a.started);
+                    }
+                    if !texts.is_empty() || !calls.is_empty() || usage.is_some() {
                         ui.horizontal(|ui| {
                             if !texts.is_empty() && icon_button(ui, tr!("Copy this answer"), None, Icon::Copy).clicked() {
                                 ui.ctx().copy_text(texts.join("\n\n"));
                             }
                             // The last answer: ask again, or take back its last change.
-                            if i == last && !busy {
+                            if i == last && !working {
                                 if icon_button(ui, tr!("Ask again"), None, Icon::Loop).clicked() {
                                     retry = true;
                                 }
                                 if !calls.is_empty() && ui.add(egui::Button::new(text(Type::Caption, tr!("Undo"))).frame(false)).on_hover_text(tr!("Undo the last change (Ctrl+Z); press again for the ones before it")).clicked() {
                                     undo = true;
                                 }
+                            }
+                            // The tokens this answer used, all its rounds together.
+                            if let Some(u) = usage.filter(|u| u.all() > 0) {
+                                ui.label(text(Type::Caption, usage_line(u)).color(T.text_dim)).on_hover_text(tr!("Tokens this answer used: read (your message, the document and the conversation), written, and spent thinking when the service counts them apart."));
                             }
                         });
                     }
@@ -2077,12 +2123,10 @@ fn conversation(a: &mut Assistant, ui: &mut egui::Ui, height: f32, send: &mut bo
         }
         // Waiting for the first round of an answer: the header, then Thinking.
         if waiting_first {
+            let started = a.started;
             ui.add_space(10.0);
             answer_header(ui, a.prov());
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label(text(Type::Caption, tr!("Thinking…")));
-            });
+            working_label(ui, tr!("Thinking"), started);
         }
     });
 }

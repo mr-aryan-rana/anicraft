@@ -20,7 +20,7 @@
 //!   versions of the others. It is searched first, so an update wins over the bundled copy.
 //! * Then the computer's own PATH.
 
-use crate::assistant_net::{Call, Picture, Reply, Turn};
+use crate::assistant_net::{Call, Picture, Reply, Turn, Usage};
 use serde_json::{Value, json};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -467,7 +467,7 @@ pub fn parse(answer: &str) -> (String, Option<Result<Vec<Value>, String>>) {
 
 /// The app's answer as the window's reply: its words, and its steps as one run of
 /// `anicraft_run_script`.
-pub fn reply(answer: &str, round: usize) -> Reply {
+pub fn reply(answer: &str, round: usize, usage: Option<Usage>) -> Reply {
     let (mut text, steps) = parse(answer);
     let calls = match steps {
         Some(Ok(list)) if !list.is_empty() => vec![Call { id: format!("app_{round}"), name: "anicraft_run_script".into(), args: json!({"steps": list}) }],
@@ -477,7 +477,7 @@ pub fn reply(answer: &str, round: usize) -> Reply {
         }
         _ => Vec::new(),
     };
-    Reply { text, calls, raw: None }
+    Reply { text, calls, raw: None, usage }
 }
 
 /// The folder the app runs in: empty of anything of the person's.
@@ -488,8 +488,23 @@ fn work_dir() -> Result<PathBuf, String> {
     Ok(dir)
 }
 
-/// Runs the app once with `prompt` and returns its answer. `cancel` stops it.
-pub fn run(provider: &str, program: &Path, model: &str, prompt: String, images: &[PathBuf], cancel: Arc<AtomicBool>) -> Result<String, String> {
+/// Codex's count in its log: "tokens used" with the number after it.
+fn codex_tokens(log: &str) -> Option<Usage> {
+    // i18n-exempt: text Codex prints in its log, matched as is
+    const MARK: &str = "tokens used";
+    let at = log.rfind(MARK)?;
+    let digits: String = log[at + MARK.len()..].chars().skip_while(|c| !c.is_ascii_digit()).take_while(|c| c.is_ascii_digit() || *c == ',').filter(char::is_ascii_digit).collect();
+    digits.parse().ok().map(|total| Usage { total, ..Usage::default() })
+}
+
+/// Claude Code's JSON answer (`--output-format json`): its text, and its tokens.
+fn claude_json(out: &str) -> Option<(String, Option<Usage>)> {
+    let v: Value = serde_json::from_str(out.trim()).ok()?;
+    let text = v.get("result")?.as_str()?.to_string();
+    Some((text, crate::assistant_net::usage_anthropic(&v)))
+}
+
+pub fn run(provider: &str, program: &Path, model: &str, prompt: String, images: &[PathBuf], cancel: Arc<AtomicBool>) -> Result<(String, Option<Usage>), String> {
     // Tests click every control: they never start a program, open a terminal or go online.
     if cfg!(test) {
         return Err(String::new());
@@ -501,7 +516,8 @@ pub fn run(provider: &str, program: &Path, model: &str, prompt: String, images: 
     // i18n-exempt: command-line flags
     match provider {
         "claude-code" => {
-            cmd.args(["-p", "--output-format", "text"]);
+            // JSON: the answer with the tokens it used.
+            cmd.args(["-p", "--output-format", "json"]);
             if chosen {
                 cmd.args(["--model", model]);
             }
@@ -583,11 +599,15 @@ pub fn run(provider: &str, program: &Path, model: &str, prompt: String, images: 
         let tail: String = said.chars().rev().take(ERROR_CHARS).collect::<Vec<_>>().into_iter().rev().collect();
         return Err(tr!("the app stopped with a problem (are you signed in? Press Sign in in the settings): {reason}", reason = tail));
     }
-    let answer = stdout;
+    let (answer, usage) = match provider {
+        "claude-code" => claude_json(&stdout).unwrap_or((stdout, None)),
+        "codex" => (stdout, codex_tokens(&stderr)),
+        _ => (stdout, None),
+    };
     if answer.trim().is_empty() {
         return Err(tr!("the app gave no answer").into());
     }
-    Ok(answer)
+    Ok((answer, usage))
 }
 
 #[cfg(test)]
@@ -597,13 +617,13 @@ mod tests {
     /// Words and steps come apart; a block that can't be read says why, and runs nothing.
     #[test]
     fn an_answer_splits_into_words_and_steps() {
-        let r = reply("Drawing a ball.\n```anicraft-steps\n[{\"command\": \"draw.oval\", \"params\": {\"x\": 1}}]\n```\nDone.", 0);
+        let r = reply("Drawing a ball.\n```anicraft-steps\n[{\"command\": \"draw.oval\", \"params\": {\"x\": 1}}]\n```\nDone.", 0, None);
         assert_eq!(r.calls.len(), 1);
         assert_eq!(r.calls[0].name, "anicraft_run_script");
         assert_eq!(r.calls[0].args["steps"][0]["command"], "draw.oval");
         assert!(r.text.contains("Drawing a ball.") && r.text.contains("Done.") && !r.text.contains("anicraft-steps"));
-        assert!(reply("Just words.", 0).calls.is_empty());
-        let bad = reply("Oops\n```anicraft-steps\n[{\"params\": {}}]\n```", 0);
+        assert!(reply("Just words.", 0, None).calls.is_empty());
+        let bad = reply("Oops\n```anicraft-steps\n[{\"params\": {}}]\n```", 0, None);
         assert!(bad.calls.is_empty() && bad.text.contains("couldn't read"));
     }
 
@@ -624,12 +644,21 @@ mod tests {
         assert!(older("0.9.0", "0.10.0") && !older("1.2.3", "1.2.3") && !older("2.0.0", "1.9.9"));
     }
 
+    /// The tokens an app used are read from what it prints.
+    #[test]
+    fn apps_token_counts_are_read() {
+        assert_eq!(codex_tokens("[...] tokens used\n8,328\n").map(|u| u.total), Some(8328));
+        assert_eq!(codex_tokens("no count"), None);
+        let (text, usage) = claude_json(r#"{"type":"result","result":"Done.","usage":{"input_tokens":5,"output_tokens":7}}"#).unwrap();
+        assert_eq!((text.as_str(), usage.map(Usage::all)), ("Done.", Some(12)));
+    }
+
     /// The app is told every command and what happened to its last steps.
     #[test]
     fn the_prompt_carries_the_commands_the_document_and_the_conversation() {
         let turns = vec![
             Turn::user("draw a ball"),
-            Turn::Assistant { text: "Drawing.".into(), calls: vec![Call { id: "a".into(), name: "anicraft_run_script".into(), args: json!({"steps": [{"command": "draw.oval"}]}) }], raw: None },
+            Turn::Assistant { text: "Drawing.".into(), calls: vec![Call { id: "a".into(), name: "anicraft_run_script".into(), args: json!({"steps": [{"command": "draw.oval"}]}) }], raw: None, usage: None },
             Turn::Results(vec![crate::assistant_net::ToolOut { call_id: "a".into(), text: "draw.oval: missing x".into(), is_error: true, png: None }]),
         ];
         let p = prompt("[state: 2 layers]", &turns, &[]);
