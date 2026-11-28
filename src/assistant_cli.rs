@@ -34,10 +34,10 @@ use std::time::{Duration, Instant};
 const TIMEOUT: Duration = Duration::from_secs(600);
 /// Rounds for one message: the first, then more to fix steps that failed or, for a drawing, to
 /// look at the frame and correct it ([`LOOKS`]).
-pub const MAX_ROUNDS: usize = 6;
+pub const MAX_ROUNDS: usize = 7;
 /// How many times an app is shown the frame after a drawing's steps ran, to check and correct it
 /// (or to go on, such as posing the parts it built).
-pub const LOOKS: usize = 2;
+pub const LOOKS: usize = 3;
 /// Most of the conversation sent back each time, in turns.
 const KEEP_TURNS: usize = 40;
 /// How much of an app's error output is shown.
@@ -340,11 +340,30 @@ pub const DRAWING: &str = "Drawing well:
 Draw with draw.path (SVG path data with curves: C and Q) for organic shapes such as heads, hair, \
 hands and clothes, not only ellipses and rectangles. Give fills and a darker outline \
 (stroke, stroke_width 2-3).
-- A reference picture: when the person attaches one and asks you to draw from it, first put it \
-on the stage to work over: file.import {path, layer: \"new\"}, then layer.rename it \"Reference\" \
-and layer.set_properties {type: \"guide\", locked: true, opacity: 40} (a guide layer never shows in \
-the movie). Then draw the character on new layers over it, matching its proportions and colours.
-- A character that moves: build every body part that moves as its own graphic symbol on its \
+- A reference picture to bring to life (\"create this\", \"animate this character\"): don't redraw it, \
+trace it, so it looks exactly like the picture, in three rounds (you are shown the frame and sent \
+the layers' ids after each):
+  1. layer.new {name: \"Body\"}, file.import {path (the file.import path below), x: 0, y: 0, \
+layer: \"active\"}, edit.select_all, modify.trace_bitmap {color_threshold: 60, min_area: 20}. The \
+picture's own pixels are now stage coordinates (it may run past the stage; that's fixed in round 3).
+  2. Cut it into parts that move, each from the Body layer: layer.select {layer: Body's id}, \
+edit.deselect, raw.select_rect {x0, y0, x1, y1} (a box around the part, in the picture's pixels: \
+each arm below the sleeve, each leg from the hip down with its shoe and its half of the shorts; the \
+head stays on the body). Keep every box on its part only, off the shirt and the other parts: start \
+an arm's box past the body's edge, in the background between them (a box that reaches into a big \
+shape already cut once takes all the rest of it). Then edit.cut, layer.new {name}, edit.paste_in_place, \
+modify.convert_to_symbol {name}, modify.transformation_point {x, y} (its joint: shoulder, elbow, \
+hip), then layer.set_properties {locked: true}: always, or the next box cuts into this part too. \
+Then on the Body layer draw.ellipse a joint cover under each joint, in the colour there (shorts at \
+the hips, skin or sleeve at the shoulders), so no gap opens when a part turns.
+  3. Unlock the part layers (layer.set_properties {layer, locked: false}), make the body a symbol \
+(layer.select {layer: Body's id, select: true}, modify.convert_to_symbol {name: \"Body\"}), then fit \
+the whole character on the stage: edit.select_all, modify.transform {a: s, b: 0, c: 0, d: s, e, f} \
+(s scales the character's box in the picture to about 85% of the stage height; e, f centre it), \
+edit.deselect. Then pose it as below. A character drawn from the front walks on the spot: \
+legs swing less (about +-12 degrees, so they don't cross) and the body bobs; one from the side \
+walks with the full swing.
+- A character drawn from scratch: build every body part that moves as its own graphic symbol on its \
 own named layer (head, torso, upper and lower arm, upper and lower leg, each side): draw the \
 part, select it (layer.select {index: 0, select: true} selects the top layer's artwork) and \
 modify.convert_to_symbol {name}; then modify.transformation_point {x, y} on its joint (shoulder, \
@@ -430,7 +449,7 @@ pub fn prompt(state: &str, turns: &[Turn], images: &[PathBuf], imports: &[PathBu
     }
     if !imports.is_empty() {
         // i18n-exempt: read by the model, not shown
-        pictures.push_str(&format!("\n\nThe same pictures for file.import (its path): {}", imports.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", ")));
+        pictures.push_str(&format!("\n\nThe same pictures for file.import (its path), a plain background made clear so only the drawing is traced: {}", imports.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", ")));
     }
     if let Some(look) = look {
         // i18n-exempt: read by the model, not shown
@@ -458,8 +477,9 @@ pub fn save_picture(pic: &Picture, name: &str) -> Option<PathBuf> {
     Some(path)
 }
 
-/// The attached pictures copied into `dir` (the folder file.import may read), as
-/// `reference-1.png` and on.
+/// The attached pictures copied into `dir` (the folder file.import may read) as
+/// `reference-1.png` and on: PNG, with a plain background made clear ([`clear_background`]) so
+/// Trace Bitmap traces only the drawing. Each path is given with the picture's size.
 pub fn import_copies(pictures: &[Picture], dir: Option<&Path>) -> Vec<PathBuf> {
     let Some(dir) = dir else { return Vec::new() };
     if pictures.iter().all(|p| p.data.is_empty()) || std::fs::create_dir_all(dir).is_err() {
@@ -469,13 +489,50 @@ pub fn import_copies(pictures: &[Picture], dir: Option<&Path>) -> Vec<PathBuf> {
         .iter()
         .enumerate()
         .filter_map(|(i, p)| {
-            let ext = p.mime.rsplit('/').next().unwrap_or("png").replace("jpeg", "jpg");
+            let png = anicraft_doc::image_to_png(base64_decode(&p.data)?).ok()?;
+            let mut px = anicraft_doc::decode_png(&png)?;
+            clear_background(&mut px);
+            let out = anicraft_doc::encode_png(px.width, px.height, &px.rgba)?;
             // i18n-exempt: a file's name on disk
-            let path = dir.join(format!("reference-{}.{ext}", i + 1));
-            std::fs::write(&path, base64_decode(&p.data)?).ok()?;
-            Some(path)
+            let path = dir.join(format!("reference-{}.png", i + 1));
+            std::fs::write(&path, out).ok()?;
+            // i18n-exempt: read by the model, not shown
+            Some(PathBuf::from(format!("{} ({}x{} px)", path.display(), px.width, px.height)))
         })
         .collect()
+}
+
+/// Makes a plain background clear: when most of the picture's edge is one colour, every pixel of
+/// that colour joined to the edge becomes transparent (a photo, with no plain edge, is left as it is).
+pub fn clear_background(px: &mut anicraft_doc::Pixels) {
+    const NEAR: i32 = 60;
+    let (w, h) = (px.width as usize, px.height as usize);
+    if w < 3 || h < 3 || px.rgba.len() != w * h * 4 {
+        return;
+    }
+    let colour = |px: &anicraft_doc::Pixels, i: usize| [px.rgba[i * 4] as i32, px.rgba[i * 4 + 1] as i32, px.rgba[i * 4 + 2] as i32];
+    let edge: Vec<usize> = (0..w).flat_map(|x| [x, (h - 1) * w + x]).chain((0..h).flat_map(|y| [y * w, y * w + w - 1])).collect();
+    let bg = colour(px, 0);
+    let like = |c: [i32; 3]| (c[0] - bg[0]).abs() + (c[1] - bg[1]).abs() + (c[2] - bg[2]).abs() < NEAR;
+    if edge.iter().filter(|&&i| like(colour(px, i))).count() * 10 < edge.len() * 9 {
+        return;
+    }
+    let mut seen = vec![false; w * h];
+    let mut todo: Vec<usize> = edge.into_iter().filter(|&i| like(colour(px, i))).collect();
+    while let Some(i) = todo.pop() {
+        if seen[i] {
+            continue;
+        }
+        seen[i] = true;
+        px.rgba[i * 4 + 3] = 0;
+        let (x, y) = (i % w, i / w);
+        let near = [(x > 0).then(|| i - 1), (x + 1 < w).then(|| i + 1), (y > 0).then(|| i - w), (y + 1 < h).then(|| i + w)];
+        for j in near.into_iter().flatten() {
+            if !seen[j] && like(colour(px, j)) {
+                todo.push(j);
+            }
+        }
+    }
 }
 
 /// Standard or URL-safe base64, padding optional.
@@ -752,6 +809,23 @@ mod tests {
         assert!(!p.contains("Check your work") && p.contains("walk cycle"));
         let look = prompt("[state]", &turns, &[], &[PathBuf::from("reference-1.png")], Some(Path::new("frame-now.png")));
         assert!(look.contains("Check your work") && look.contains("frame-now.png") && look.contains("reference-1.png"));
+    }
+
+    /// A plain background joined to the edge becomes clear; the same colour inside the drawing stays.
+    #[test]
+    fn a_plain_background_is_cleared_for_tracing() {
+        // 5x5 white, a red ring at 1..=3 with white inside it at (2, 2).
+        let mut rgba = vec![255u8; 5 * 5 * 4];
+        for (x, y) in [(1, 1), (2, 1), (3, 1), (1, 2), (3, 2), (1, 3), (2, 3), (3, 3)] {
+            let i = (y * 5 + x) * 4;
+            rgba[i..i + 3].copy_from_slice(&[255, 0, 0]);
+        }
+        let mut px = anicraft_doc::Pixels { width: 5, height: 5, rgba };
+        clear_background(&mut px);
+        let alpha = |x: usize, y: usize| px.rgba[(y * 5 + x) * 4 + 3];
+        assert_eq!(alpha(0, 0), 0, "the background is clear");
+        assert_eq!(alpha(1, 1), 255, "the drawing stays");
+        assert_eq!(alpha(2, 2), 255, "white inside the drawing stays");
     }
 
     /// Drawing requests (or a picture) get more thought and a look at the frame; small edits don't.

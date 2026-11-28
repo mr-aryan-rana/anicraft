@@ -43,10 +43,11 @@ Technical notes for developers: [`docs/assistant.md`](docs/assistant.md).
   …), so they stay after a restart until you press Remove key. Sent only to their own service.
 - **Nothing to install by hand** — `scripts/fetch-ai-runtime.ps1` bundles Node.js, npm and
   Codex in the installer; Claude Code installs on first use with that npm; updates are offered.
-- **Draws better** — for a drawing or animation, the AI thinks longer, puts your reference
-  picture on a locked guide layer to draw over, builds a character from body-part symbols that
-  turn at their joints, poses a walk cycle on keyframes, then is shown the frame to check and
-  correct its own work (up to twice).
+- **Brings your picture to life** — attach a character picture and ask to animate it: the AI
+  traces the picture itself (Trace Bitmap, with a plain background cleared first), so it looks
+  exactly like yours, cuts it into arms and legs that turn at their joints, fits it to the
+  stage and poses a walk cycle on keyframes. After each stage it is shown the frame to check
+  and correct its work. Drawings from scratch get more thinking time and the same checks.
 - **Tool cursors** on the stage — each drawing tool shows a precise cross with its own icon
   (pen, brush, bucket, eraser, eyedropper…), black on a white outline so it shows on any colour.
 
