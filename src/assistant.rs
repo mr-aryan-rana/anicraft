@@ -1822,7 +1822,7 @@ fn composer(a: &mut Assistant, ui: &mut egui::Ui, ctx: &egui::Context, busy: boo
                         ui.horizontal(|ui| {
                             let (r, _) = ui.allocate_exact_size(vec2(14.0, 14.0), egui::Sense::hover());
                             crate::icons::paint(ui.painter(), r, Icon::Image, T.icon);
-                            ui.label(text(Type::Caption, pic.name.as_str()));
+                            ui.label(text(Type::Caption, short_name(&pic.name, 22))).on_hover_text(pic.name.as_str());
                             if icon_button(ui, &tr!("Remove {name}", name = pic.name), None, Icon::Trash).clicked() {
                                 remove = Some(i);
                             }
@@ -2026,6 +2026,24 @@ fn blocks(turns: &[Turn]) -> Vec<Block<'_>> {
     out
 }
 
+/// Room left on the right of the conversation for its scroll bar.
+const SCROLL_GAP: f32 = 12.0;
+
+/// A file name cut to `most` characters, keeping its start and its end (with the extension) so
+/// it stays recognisable: "qX_R0OY72J…sp0.png".
+fn short_name(name: &str, most: usize) -> String {
+    let chars: Vec<char> = name.chars().collect();
+    if chars.len() <= most {
+        return name.to_string();
+    }
+    let tail = (most / 3).max(4);
+    let head = most.saturating_sub(tail + 1).max(1);
+    let mut out: String = chars[..head].iter().collect();
+    out.push('\u{2026}');
+    out.extend(&chars[chars.len() - tail..]);
+    out
+}
+
 /// The conversation: your messages in bubbles on the right; each answer on the left under one
 /// header, with what it did folded into one line above its text.
 fn conversation(a: &mut Assistant, ui: &mut egui::Ui, height: f32, send: &mut bool) {
@@ -2034,7 +2052,9 @@ fn conversation(a: &mut Assistant, ui: &mut egui::Ui, height: f32, send: &mut bo
             empty_state(a, ui, send);
             return;
         }
-        let width = ui.available_width();
+        // Everything keeps clear of the scroll bar on the right.
+        let width = (ui.available_width() - SCROLL_GAP).max(80.0);
+        ui.set_max_width(width);
         let busy = a.busy();
         let mut retry = false;
         let mut undo = false;
@@ -2044,18 +2064,22 @@ fn conversation(a: &mut Assistant, ui: &mut egui::Ui, height: f32, send: &mut bo
             match b {
                 Block::Mine(said, pictures) => {
                     ui.add_space(10.0);
+                    // Never wider than the panel: the text wraps
+                    // inside the bubble and a long file name is shortened in the middle.
+                    let most = (width * 0.85 - 24.0).max(60.0);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
                         egui::Frame::NONE.fill(T.header).corner_radius(T.rc() * 3.0).inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
-                            ui.set_max_width(width * 0.85);
+                            ui.set_max_width(most);
                             ui.vertical(|ui| {
+                                ui.set_max_width(most);
                                 for pic in pictures.iter() {
                                     ui.horizontal(|ui| {
                                         let (r, _) = ui.allocate_exact_size(vec2(14.0, 14.0), egui::Sense::hover());
                                         crate::icons::paint(ui.painter(), r, Icon::Image, T.icon);
-                                        ui.label(text(Type::Caption, pic.name.as_str()));
+                                        ui.add(egui::Label::new(text(Type::Caption, short_name(&pic.name, 26))).truncate()).on_hover_text(pic.name.as_str());
                                     });
                                 }
-                                ui.label(text(Type::Body, *said));
+                                ui.add(egui::Label::new(text(Type::Body, *said)).wrap());
                             });
                         });
                     });
@@ -2185,5 +2209,19 @@ fn rich(ui: &mut egui::Ui, s: &str) {
             }
         }
         ui.label(job);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::short_name;
+
+    #[test]
+    fn long_file_names_are_shortened_in_the_middle() {
+        assert_eq!(short_name("ball.png", 22), "ball.png");
+        let long = "qX_R0OY72J3jn38-bwiNUlOytbj5NJ-9UDF6sp0.png";
+        let short = short_name(long, 22);
+        assert_eq!(short.chars().count(), 22);
+        assert!(short.starts_with("qX_R0OY72J") && short.ends_with(".png") && short.contains('\u{2026}'));
     }
 }
