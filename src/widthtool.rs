@@ -267,7 +267,8 @@ pub fn cursor(app: &App, at: Option<Pos2>, xf: Xf) -> egui::CursorIcon {
     match at.and_then(|p| hit(app, p, xf)) {
         Some(Hit { point: Some(_), .. }) => egui::CursorIcon::Grab,
         Some(_) => egui::CursorIcon::Copy,
-        None => egui::CursorIcon::Crosshair,
+        // Away from a stroke: the Width tool's own cursor (`stage::tool_cursor`).
+        None => egui::CursorIcon::None,
     }
 }
 

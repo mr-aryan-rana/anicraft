@@ -165,7 +165,9 @@ pub fn picker_dropper(app: &mut App, ui: &egui::Ui, resp: &egui::Response, picke
     let Some((screen, p)) = at.filter(|_| resp.hovered()) else { return };
     let ctx = ui.ctx();
     crate::colour::over_stage(ctx);
-    ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
+    // The eyedropper's own cursor, its point where the colour is taken.
+    ctx.set_cursor_icon(egui::CursorIcon::None);
+    crate::stage::tool_cursor(&ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("picker_cursor"))), screen, crate::icons::Icon::Eyedropper);
     // One screen pixel there; sampled again only when the pointer, the view or the document
     // changes.
     let scale = (zoom * ctx.pixels_per_point()).clamp(0.01, 64.0);

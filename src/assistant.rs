@@ -115,8 +115,8 @@ pub struct Assistants {
     current: usize,
 }
 
-/// Most chats open at once.
-const MAX_TABS: usize = 6;
+/// Most chats open at once: one for each service, each switched to by its icon.
+const MAX_TABS: usize = PROVIDERS.len();
 
 impl Assistants {
     /// The chat shown (there is always one).
@@ -146,21 +146,6 @@ impl Assistants {
         }
         self.tabs.push(chat);
         self.current = self.tabs.len() - 1;
-    }
-
-    /// Closes a chat (it is kept in the history); the last one stays.
-    fn close_tab(&mut self, i: usize) {
-        if self.tabs.len() <= 1 || i >= self.tabs.len() {
-            return;
-        }
-        let mut chat = self.tabs.remove(i);
-        chat.stop();
-        if chat.unsaved {
-            chat.save_chat();
-        }
-        if self.current >= self.tabs.len() || self.current > i {
-            self.current = self.current.saturating_sub(1);
-        }
     }
 }
 
@@ -715,7 +700,7 @@ impl Assistant {
 /// The document for an app: the summary, then the document as `anicraft_document` describes it
 /// (cut short past a size that would crowd out the conversation).
 fn app_state(app: &App) -> String {
-    const MAX_CHARS: usize = 16_000;
+    const MAX_CHARS: usize = 6_000;
     let full = serde_json::to_string(&app.s.info()).unwrap_or_default();
     let full = if full.chars().count() > MAX_CHARS { format!("{}…", full.chars().take(MAX_CHARS).collect::<String>()) } else { full };
     format!("{}\n{full}", document_state(app))
@@ -1267,7 +1252,7 @@ fn top_button(ui: &mut egui::Ui, tip: &str, on: Option<bool>, icon: Icon) -> egu
 
 /// One button of the service bar: the icon, with the name beside it when it is the chat's
 /// service and there is room.
-fn service_button(ui: &mut egui::Ui, (icon, tint): (Icon, egui::Color32), label: &str, name: &str, on: bool, wide: bool, ready: Option<bool>) -> egui::Response {
+fn service_button(ui: &mut egui::Ui, (icon, tint): (Icon, egui::Color32), label: &str, name: &str, on: bool, (wide, ready, busy): (bool, Option<bool>, bool)) -> egui::Response {
     let font = crate::theme::font(Type::Label);
     let shown = on && wide;
     let text_w = if shown { ui.fonts_mut(|f| f.layout_no_wrap(label.to_string(), font.clone(), T.on_active).rect.width()) + 8.0 } else { 0.0 };
@@ -1282,10 +1267,17 @@ fn service_button(ui: &mut egui::Ui, (icon, tint): (Icon, egui::Color32), label:
     ui.painter().rect_filled(rect, T.rc() * 2.0, fill);
     let icon_rect = egui::Rect::from_center_size(egui::pos2(rect.left() + TOP_BUTTON / 2.0, rect.center().y), vec2(16.0, 16.0));
     crate::icons::paint(ui.painter(), icon_rect, icon, if on || resp.hovered() { tint } else { T.icon });
-    if let Some(ok) = ready {
+    if ready.is_some() || busy {
         let d = icon_rect.right_bottom() + vec2(1.0, 0.0);
+        let dot = if busy {
+            T.accent_text
+        } else if ready == Some(true) {
+            T.ok
+        } else {
+            T.hint_start
+        };
         ui.painter().circle_filled(d, 3.8, if on { T.active } else { T.header });
-        ui.painter().circle_filled(d, 2.6, if ok { T.ok } else { T.hint_start });
+        ui.painter().circle_filled(d, 2.6, dot);
     }
     if shown {
         ui.painter().text(egui::pos2(rect.left() + TOP_BUTTON - 2.0, rect.center().y), egui::Align2::LEFT_CENTER, label, font, T.on_active);
@@ -1298,32 +1290,34 @@ fn service_button(ui: &mut egui::Ui, (icon, tint): (Icon, egui::Color32), label:
 }
 
 /// The top of the panel (option 1): the service bar (Claude, ChatGPT, Gemini, more; a dot on
-/// each says whether it is signed in or has its key, its tooltip says how), then earlier chats,
-/// another chat (+), new chat (pencil) and the ⋯ menu (AI extensions, settings). With several
-/// chats open, a row of them to switch to or close (each stays in the earlier chats).
+/// each says whether it is signed in or has its key, blue while its chat is working, and its
+/// tooltip says how), then earlier chats, new chat (pencil) and the ⋯ menu (AI extensions,
+/// settings). Each service keeps its own chat: its icon switches to it.
 fn top_bar(all: &mut Assistants, ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
     let cur_id = all.cur().prov().id;
+    let working: Vec<&'static str> = all.tabs.iter().filter(|t| t.busy()).map(|t| t.prov().id).collect();
     let mut pick: Option<&'static str> = None;
-    let mut another = false;
-    let can_add = all.tabs.len() < MAX_TABS;
-    // One row: the services on the left, earlier chats, another chat, new chat and ⋯ anchored to
-    // the right; a dock too narrow for both (about 250 points) puts the buttons on a second row.
+    // One row: the services on the left, the buttons anchored to the right; a dock too narrow
+    // for both puts the buttons on a second row.
     const GAP: f32 = 2.0;
-    let group_w = 4.0 * TOP_BUTTON + 3.0 * GAP;
-    let one_row = ui.available_width() >= 2.0 * group_w + 16.0;
+    let services_w = 4.0 * TOP_BUTTON + 3.0 * GAP;
+    let buttons_w = 3.0 * TOP_BUTTON + 2.0 * GAP;
+    let one_row = ui.available_width() >= services_w + buttons_w + 16.0;
     let services = |ui: &mut egui::Ui, pick: &mut Option<&'static str>| {
         ui.spacing_mut().item_spacing.x = GAP;
         for id in QUICK {
             let (ok, status) = service_status(id);
-            let name = format!("{} · {}", provider(id).map_or("", |p| crate::i18n::t(p.name)), status);
-            if service_button(ui, service_look(id), quick_label(id), &name, cur_id == id, false, Some(ok)).clicked() {
+            let busy = working.contains(&id);
+            let name = if busy { tr!("{name} · working…", name = provider(id).map_or("", |p| crate::i18n::t(p.name))) } else { format!("{} · {}", provider(id).map_or("", |p| crate::i18n::t(p.name)), status) };
+            if service_button(ui, service_look(id), quick_label(id), &name, cur_id == id, (false, Some(ok), busy)).clicked() {
                 *pick = Some(id);
             }
         }
         let other = !QUICK.contains(&cur_id);
         let label = if other { crate::i18n::t(provider(cur_id).map_or("", |p| p.short)) } else { tr!("More") };
-        let more = service_button(ui, (Icon::SvcMore, T.icon_hot), label, tr!("API services: OpenAI, Anthropic, Gemini, NVIDIA, OpenRouter, Groq, open-source models on this computer (Ollama) and others, each with its key"), other, false, None);
+        let more_busy = working.iter().any(|id| !QUICK.contains(id));
+        let more = service_button(ui, (Icon::SvcMore, T.icon_hot), label, tr!("API services: OpenAI, Anthropic, Gemini, NVIDIA, OpenRouter, Groq, open-source models on this computer (Ollama) and others, each with its key"), other, (false, None, more_busy));
         egui::Popup::menu(&more).show(|ui| {
             ui.label(text(Type::Caption, tr!("API services (each with its own key)")));
             for q in PROVIDERS.iter().filter(|q| q.protocol != Protocol::App) {
@@ -1333,8 +1327,8 @@ fn top_bar(all: &mut Assistants, ui: &mut egui::Ui) {
             }
         });
     };
-    // Drawn right to left: ⋯ at the edge, then new chat, another chat, earlier chats.
-    let buttons = |ui: &mut egui::Ui, a: &mut Assistant, another: &mut bool| {
+    // Drawn right to left: ⋯ at the edge, then new chat, earlier chats.
+    let buttons = |ui: &mut egui::Ui, a: &mut Assistant| {
         ui.spacing_mut().item_spacing.x = GAP;
         let busy = a.busy();
         let menu = top_button(ui, tr!("More: AI extensions and settings"), None, Icon::Ellipsis);
@@ -1354,9 +1348,6 @@ fn top_bar(all: &mut Assistants, ui: &mut egui::Ui) {
             a.new_chat();
             a.show_extensions = false;
         }
-        if ui.add_enabled_ui(can_add, |ui| top_button(ui, tr!("Another chat, beside this one: several can work at once"), None, Icon::Plus)).inner.clicked() {
-            *another = true;
-        }
         if top_button(ui, tr!("Earlier chats"), Some(a.show_history), Icon::PanelHistory).clicked() {
             a.show_history = !a.show_history;
             a.show_extensions = false;
@@ -1368,53 +1359,16 @@ fn top_bar(all: &mut Assistants, ui: &mut egui::Ui) {
     if one_row {
         ui.horizontal(|ui| {
             services(ui, &mut pick);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| buttons(ui, all.cur(), &mut another));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| buttons(ui, all.cur()));
         });
     } else {
         ui.horizontal(|ui| services(ui, &mut pick));
         ui.horizontal(|ui| {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| buttons(ui, all.cur(), &mut another));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| buttons(ui, all.cur()));
         });
     }
     if let Some(id) = pick {
         pick_service(all, id, &ctx);
-    }
-    if another {
-        let id = all.cur().prov().id;
-        all.open_tab(id);
-    }
-    // Several chats: a row of them.
-    if all.tabs.len() > 1 {
-        let current = all.current;
-        let mut show = None;
-        let mut close = None;
-        ui.horizontal_wrapped(|ui| {
-            for (i, chat) in all.tabs.iter().enumerate() {
-                let (icon, tint) = service_look(chat.prov().id);
-                let title = chat_title(&chat.turns).unwrap_or_else(|| tr!("New chat").to_string());
-                let on = i == current;
-                egui::Frame::NONE.fill(if on { T.active } else { T.header }).corner_radius(T.rc() * 2.0).inner_margin(egui::Margin::symmetric(6, 3)).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        let (r, _) = ui.allocate_exact_size(vec2(13.0, 13.0), egui::Sense::hover());
-                        crate::icons::paint(ui.painter(), r, icon, tint);
-                        let color = if on { T.on_active } else { T.text };
-                        let label = format!("{}{}", i + 1, if chat.busy() { " •" } else { "" });
-                        if ui.add(egui::Label::new(text(Type::Caption, label).color(color)).sense(egui::Sense::click())).on_hover_text(format!("{} · {}", crate::i18n::t(chat.prov().short), title)).clicked() {
-                            show = Some(i);
-                        }
-                        if ui.add(egui::Label::new(text(Type::Caption, "×").color(color)).sense(egui::Sense::click())).on_hover_text(tr!("Close this chat (it stays in the earlier chats)")).clicked() {
-                            close = Some(i);
-                        }
-                    });
-                });
-            }
-        });
-        if let Some(i) = show {
-            all.current = i;
-        }
-        if let Some(i) = close {
-            all.close_tab(i);
-        }
     }
     ui.separator();
 }

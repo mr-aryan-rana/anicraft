@@ -329,10 +329,30 @@ lose work or replace a file need \"confirm\": true: ask the person first. Before
 a sentence or two what you are doing. If no change is needed, answer without a block. Keep \
 answers short.";
 
-/// AniCraft's commands, one per line: `id: params`.
+/// Namespaces an app never needs to draw or animate: files, publishing, the person's
+/// preferences, plug-ins, saved commands, the desktop, the window's views and helpers.
+const LEFT_OUT: [&str; 13] = ["file", "publish", "prefs", "plugin", "macro", "recent", "desktop", "recovery", "template", "control", "find", "explorer", "raw"];
+/// Longest command summary sent: the first part says what it takes.
+const SUMMARY_CHARS: usize = 220;
+
+/// AniCraft's commands an app may use, one per line: `id: params`, each summary cut short. The
+/// whole list (with files, preferences and long explanations) is about 145,000 characters,
+/// which every answer would read first; this one is a fraction of it, and answers come faster.
 fn catalog() -> &'static str {
     static C: OnceLock<String> = OnceLock::new();
-    C.get_or_init(|| anicraft_engine::commands().iter().filter(|c| c.id != "view.assistant").map(|c| format!("{}: {}", c.id, c.params)).collect::<Vec<_>>().join("\n"))
+    C.get_or_init(|| {
+        anicraft_engine::commands()
+            .iter()
+            .filter(|c| c.id != "view.assistant" && !LEFT_OUT.contains(&c.id.split('.').next().unwrap_or("")))
+            .filter(|c| !c.id.starts_with("view.") || c.mutates)
+            .map(|c| {
+                let summary: String = c.params.chars().take(SUMMARY_CHARS).collect();
+                let more = if c.params.chars().count() > SUMMARY_CHARS { "…" } else { "" };
+                format!("{}: {summary}{more}", c.id)
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    })
 }
 
 /// The conversation as the app reads it.
@@ -475,9 +495,6 @@ pub fn run(provider: &str, program: &Path, model: &str, prompt: String, images: 
         return Err(String::new());
     }
     let dir = work_dir()?;
-    // i18n-exempt: a file's name on disk
-    let last = dir.join("last-answer.txt");
-    let _ = std::fs::remove_file(&last);
     let mut cmd = command(program);
     let model = model.trim();
     let chosen = !model.is_empty() && model != "default";
@@ -490,7 +507,11 @@ pub fn run(provider: &str, program: &Path, model: &str, prompt: String, images: 
             }
         }
         "codex" => {
-            cmd.args(["exec", "--skip-git-repo-check", "--sandbox", "read-only", "--color", "never", "--output-last-message"]).arg(&last);
+            // The answer comes on standard output (its progress goes to standard error). Not
+            // `--output-last-message`: Codex refuses to write that file in some folders ("path
+            // contains a reparse point"). Low reasoning effort: AniCraft's steps need little
+            // thought, and answers come several times faster.
+            cmd.args(["exec", "--skip-git-repo-check", "--sandbox", "read-only", "--color", "never", "-c", "model_reasoning_effort=low"]);
             if chosen {
                 cmd.args(["-m", model]);
             }
@@ -504,7 +525,7 @@ pub fn run(provider: &str, program: &Path, model: &str, prompt: String, images: 
             // AniCraft's: the request goes to a file in this empty folder, and the line says read it.
             // Its sandbox keeps it from running anything on the computer.
             // i18n-exempt: command-line flags and an instruction read by the model
-            cmd.args(["--sandbox", "--print-timeout", "600s", "-p=Read the file anicraft-request.md in this folder and answer it exactly as it asks. Do not create, change or delete any file."]);
+            cmd.args(["--sandbox", "--effort", "low", "--print-timeout", "600s", "-p=Read the file anicraft-request.md in this folder and answer it exactly as it asks. Do not create, change or delete any file."]);
             if chosen {
                 cmd.args(["--model", model]);
             }
@@ -562,7 +583,7 @@ pub fn run(provider: &str, program: &Path, model: &str, prompt: String, images: 
         let tail: String = said.chars().rev().take(ERROR_CHARS).collect::<Vec<_>>().into_iter().rev().collect();
         return Err(tr!("the app stopped with a problem (are you signed in? Press Sign in in the settings): {reason}", reason = tail));
     }
-    let answer = std::fs::read_to_string(&last).ok().filter(|t| !t.trim().is_empty()).unwrap_or(stdout);
+    let answer = stdout;
     if answer.trim().is_empty() {
         return Err(tr!("the app gave no answer").into());
     }
@@ -615,5 +636,15 @@ mod tests {
         assert!(p.contains("draw.rect:") && p.contains("[state: 2 layers]") && p.contains("Person: draw a ball"));
         assert!(p.contains("steps sent: draw.oval") && p.contains("failed: draw.oval: missing x"));
         assert!(!p.contains("view.assistant:"), "the app isn't told to open its own chat");
+    }
+
+    /// Every answer reads the command list first: it holds what drawing and animating need, a
+    /// fraction of the whole (files, preferences and long explanations are left out).
+    #[test]
+    fn the_command_list_is_short_and_has_what_drawing_needs() {
+        let c = catalog();
+        assert!(c.contains("draw.rect:") && c.contains("timeline.") && c.contains("layer."));
+        assert!(!c.contains("\nfile.") && !c.contains("\nprefs."), "no files or preferences");
+        assert!(c.len() < 60_000, "the list grew to {} characters", c.len());
     }
 }

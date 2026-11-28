@@ -10,8 +10,8 @@ use serde_json::{Value, json};
 
 // ----- tools --------------------------------------------------------------------------------
 
-/// The Lucide icon for a tool.
-fn tool_icon(tool: Tool) -> Icon {
+/// The Lucide icon for a tool (also the stage's cursor for the drawing tools, `stage::tool_cursor`).
+pub(crate) fn tool_icon(tool: Tool) -> Icon {
     match tool {
         Tool::Select => Icon::Select,
         Tool::Subselect => Icon::Subselect,

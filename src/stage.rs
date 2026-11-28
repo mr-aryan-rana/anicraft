@@ -477,7 +477,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     None => CursorIcon::Default,
                 }
             }
-            Tool::Rect | Tool::Oval | Tool::Star | Tool::Line | Tool::Pen | Tool::Pencil | Tool::Brush | Tool::PaintBrush | Tool::Eraser | Tool::PaintBucket | Tool::InkBottle | Tool::Eyedropper | Tool::Bone | Tool::Bind | Tool::Warp => CursorIcon::Crosshair,
+            // The tool's own cursor, drawn below (`tool_cursor`): the system crosshair is a thin
+            // light line that disappears on a white stage, and says nothing of the tool.
+            t if draws_own_cursor(t) => CursorIcon::None,
             Tool::Text => CursorIcon::Text,
             Tool::Zoom => {
                 if alt {
@@ -489,6 +491,13 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             _ => CursorIcon::Default,
         };
         ui.ctx().set_cursor_icon(icon);
+        // The drawing tools (and Width away from a stroke): the tool's own cursor.
+        if icon == CursorIcon::None
+            && draws_own_cursor(app.tool)
+            && let Some(p) = pointer
+        {
+            tool_cursor(&ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("stage_cursor"))), p, crate::panels::tool_icon(app.tool));
+        }
         // Free Transform outside a corner, and while turning: the curved arrow, bent around
         // the box so it reads as "drag to rotate".
         if icon == CursorIcon::None
@@ -4820,6 +4829,34 @@ fn rt_size(te: &crate::app::TextEditing) -> f32 {
 
 /// The rotate cursor at `at`: an arc with an arrowhead at each end, curving around the box whose
 /// centre lies against `outward`. Dark with a light edge, so it shows on any artwork.
+/// The tools that show their own cursor on the stage (`tool_cursor`) instead of a system one.
+fn draws_own_cursor(tool: Tool) -> bool {
+    matches!(
+        tool,
+        Tool::Rect | Tool::Oval | Tool::Star | Tool::Line | Tool::Pen | Tool::Pencil | Tool::Brush | Tool::PaintBrush | Tool::Eraser | Tool::PaintBucket | Tool::InkBottle | Tool::Eyedropper | Tool::Bone | Tool::Bind | Tool::Warp | Tool::Width
+    )
+}
+
+/// A tool's cursor, as Animate's: a small cross exactly where the tool draws or clicks, and the
+/// tool's icon beside it, so the tool in hand shows at a glance. Black on a white outline, so it
+/// reads on a white stage, on dark artwork and on everything between (the system crosshair is a
+/// thin light line that vanishes on white).
+pub(crate) fn tool_cursor(painter: &egui::Painter, at: Pos2, icon: crate::icons::Icon) {
+    const ARM: f32 = 7.0;
+    const GAP: f32 = 2.0;
+    for (width, colour) in [(3.6, Color32::WHITE), (1.4, Color32::BLACK)] {
+        for d in [vec2(1.0, 0.0), vec2(-1.0, 0.0), vec2(0.0, 1.0), vec2(0.0, -1.0)] {
+            painter.line_segment([at + d * GAP, at + d * ARM], Stroke::new(width, colour));
+        }
+    }
+    // The icon down and to the right of the point, clear of where the tool works.
+    let r = Rect::from_min_size(at + vec2(8.0, 8.0), vec2(17.0, 17.0));
+    for (dx, dy) in [(-1.2, 0.0), (1.2, 0.0), (0.0, -1.2), (0.0, 1.2), (-0.9, -0.9), (0.9, -0.9), (-0.9, 0.9), (0.9, 0.9)] {
+        crate::icons::paint(painter, r.translate(vec2(dx, dy)), icon, Color32::WHITE);
+    }
+    crate::icons::paint(painter, r, icon, Color32::BLACK);
+}
+
 fn rotate_cursor(painter: &egui::Painter, at: Pos2, outward: egui::Vec2) {
     const R: f32 = 9.0;
     const SWEEP: f32 = 1.05;
