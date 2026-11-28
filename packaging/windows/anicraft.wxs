@@ -24,7 +24,13 @@
 
     <StandardDirectory Id="ProgramFiles6432Folder">
       <Directory Id="CraftSuiteFolder" Name="ArtCraft">
-        <Directory Id="INSTALLFOLDER" Name="AniCraft" />
+        <Directory Id="INSTALLFOLDER" Name="AniCraft">
+          <?ifdef AiRuntimeDir?>
+          <!-- The AI Assistant's runtime (scripts\fetch-ai-runtime.ps1): Node.js, npm, Codex and
+               Gemini CLI, so its "your own plan" services need no install of their own. -->
+          <Directory Id="AiRuntimeFolder" Name="ai-runtime" />
+          <?endif?>
+        </Directory>
       </Directory>
     </StandardDirectory>
     <StandardDirectory Id="ProgramMenuFolder" />
@@ -32,6 +38,9 @@
     <Feature Id="Main" Title="AniCraft" Level="1">
       <ComponentGroupRef Id="AnicraftNotices" />
       <ComponentGroupRef Id="AnicraftFiles" />
+      <?ifdef AiRuntimeDir?>
+      <ComponentGroupRef Id="AnicraftAiRuntime" />
+      <?endif?>
     </Feature>
 
     <!-- The setup wizard: WixUI_InstallDir without its licence page (the code is MIT OR
@@ -65,6 +74,11 @@
     <ComponentGroup Id="AnicraftNotices" Directory="INSTALLFOLDER">
       <Files Include="$(var.DocsDir)\**" />
     </ComponentGroup>
+    <?ifdef AiRuntimeDir?>
+    <ComponentGroup Id="AnicraftAiRuntime" Directory="AiRuntimeFolder">
+      <Files Include="$(var.AiRuntimeDir)\**" />
+    </ComponentGroup>
+    <?endif?>
     <ComponentGroup Id="AnicraftFiles" Directory="INSTALLFOLDER">
       <Component Id="AnicraftApp" Guid="4E60952D-2A56-4E37-A732-E2768E88CD9B">
         <File Id="AnicraftExe" Source="$(var.BinDir)\anicraft.exe" KeyPath="yes">

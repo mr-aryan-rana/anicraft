@@ -44,6 +44,7 @@ pub fn specs() -> Vec<CommandSpec> {
         c("view.guide_delete", "Delete Guide", "", None, "{index} removes this scene's guide `index`; refused while guides are locked", true, guide_delete),
         c("view.guides_clear", "Clear Guides", "View/Guides", None, "{} removes every guide from this scene (undoable)", true, guides_clear),
         c("view.snap_pixels", "Snap to Pixels", "View/Snapping", None, "{on?: bool} (default: toggle) points being drawn, dragged or moved go to whole stage pixels where nothing else snaps them", false, |s, p| toggle(s, p, |a| &mut a.snap_pixels)),
+        c("view.assistant", "AI Assistant…", "Commands", Some("Ctrl+Alt+I"), "{} → {providers: [{id, name, base_url, protocol, needs_key}]}: the AI services the app's assistant can use; the app opens its chat window (keys stay in the system's credential store, never in the document)", false, |_, _| Ok(crate::assistant::providers_json())),
         c("view.aids", "Rulers, Grid and Guides", "", None, "{} whether the rulers, grid and guides show and snap, whether selection edges are hidden, the grid's and guides' settings, and this scene's guides [{axis, at}, ..]", false, |s, _| Ok(aids_json(s))),
     ]
 }

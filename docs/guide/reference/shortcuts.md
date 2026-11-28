@@ -155,6 +155,12 @@ This page is generated from the editor's shortcut map, so it always matches the 
 | Align › Vertical Center | Ctrl+Alt+5 | ⌥⌘5 |
 | Align › Bottom | Ctrl+Alt+6 | ⌥⌘6 |
 
+## Commands
+
+| Action | Windows and Linux | macOS |
+|---|---|---|
+| AI Assistant… | Ctrl+Alt+I | ⌥⌘I |
+
 ## Control
 
 | Action | Windows and Linux | macOS |

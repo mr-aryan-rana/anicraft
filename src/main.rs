@@ -95,6 +95,14 @@ mod profile_root;
 mod recent;
 #[cfg(not(target_arch = "wasm32"))]
 mod remote;
+#[cfg(not(target_arch = "wasm32"))]
+mod assistant;
+#[cfg(not(target_arch = "wasm32"))]
+mod assistant_cli;
+#[cfg(not(target_arch = "wasm32"))]
+mod assistant_keys;
+#[cfg(not(target_arch = "wasm32"))]
+mod assistant_net;
 mod rich_edit;
 mod rulers;
 mod scale_grid;

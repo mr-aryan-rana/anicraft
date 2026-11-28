@@ -30,6 +30,10 @@
 #>
 param(
   [ValidateSet('x64', 'x86', 'arm64')] [string] $Arch = 'x64',
+  # The AI runtime from scripts\fetch-ai-runtime.ps1 (Node.js, npm, Codex, Gemini CLI), carried in
+  # the MSI and the portable zip as ai-runtime\ beside the program. Empty: none (the assistant then
+  # uses what the computer has).
+  [string] $AiRuntime = '',
   [switch] $SkipBuild,
   [switch] $Nightly,
   [switch] $BuildOnly
@@ -175,6 +179,7 @@ Invoke-Native 'wix build' {
     -culture en-US -loc (Join-Path $PSScriptRoot 'anicraft.en-us.wxl') `
     -d "Version=$MsiVersion" -d "DisplayVersion=$Version" -d "BinDir=$Stage" -d "IconPath=$(Join-Path $Root 'assets\app-icon\anicraft.ico')" `
     -d "BannerBmp=$Banner" -d "DialogBmp=$Dialog" -d "DocsDir=$Docs" `
+    @(if ($AiRuntime) { '-d'; "AiRuntimeDir=$((Resolve-Path $AiRuntime).Path)" }) `
     -o $Msi
 }
 Invoke-Native 'MSI shortcut icon validation (ICE50)' {
@@ -196,6 +201,7 @@ Remove-Item -Recurse -Force $Portable -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force -Path $Portable | Out-Null
 Copy-Item (Join-Path $Stage '*.exe') $Portable
 Copy-Item (Join-Path $Docs '*') $Portable
+if ($AiRuntime) { Copy-Item -Recurse (Resolve-Path $AiRuntime).Path (Join-Path $Portable 'ai-runtime') }
 Set-Content -LiteralPath (Join-Path $Portable 'anicraft-portable') -Encoding ascii -Value 'This copy of AniCraft is portable: it keeps its settings in the data folder here (ADR 0094). Delete this file to use the settings folder in your user profile instead.'
 $Zip = Join-Path $Dist "anicraft-$Version-windows-$Arch-portable.zip"
 Remove-Item -Force $Zip -ErrorAction SilentlyContinue

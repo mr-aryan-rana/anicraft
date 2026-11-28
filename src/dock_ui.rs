@@ -186,6 +186,7 @@ pub fn panel_icon(p: Panel) -> Icon {
         Panel::Actions => Icon::PanelActions,
         Panel::Output => Icon::PanelOutput,
         Panel::Tools => Icon::Select,
+        Panel::Assistant => Icon::Assistant,
     }
 }
 
@@ -950,6 +951,15 @@ pub fn panel_body(app: &mut App, ui: &mut egui::Ui, p: Panel) {
     let scroll = |salt: &'static str| egui::ScrollArea::vertical().id_salt(salt).auto_shrink([false, false]);
     let held = |ui: &mut egui::Ui| ui.set_max_width(width);
     match p {
+        // The chat lays out its own scrolling (the conversation scrolls, the composer stays).
+        #[cfg(not(target_arch = "wasm32"))]
+        Panel::Assistant => {
+            pad(10, 8).show(ui, |ui| crate::assistant::panel(app, ui));
+        }
+        #[cfg(target_arch = "wasm32")]
+        Panel::Assistant => {
+            pad(12, 8).show(ui, |ui| ui.label(crate::theme::text(crate::theme::Type::Caption, tr!("The AI Assistant is in the desktop app."))));
+        }
         Panel::Properties => {
             scroll("props").show(ui, |ui| {
                 held(ui);

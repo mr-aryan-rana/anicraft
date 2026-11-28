@@ -381,6 +381,9 @@ pub struct App {
     /// The live control port, with `--control` (ADR 0104).
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) remote: Option<crate::remote::Remote>,
+    /// Commands › AI Assistant: the chat window and its conversation.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) assistant: crate::assistant::Assistants,
     pub s: Session,
     pub tool: Tool,
     pub view: StageView,
@@ -762,7 +765,8 @@ pub const VIEW_SHORTCUTS: &[(&str, &str)] = &[
 ];
 
 /// View actions without a default key: they can be given one in the shortcut editor.
-pub const VIEW_UNBOUND: &[&str] = &["view.panel.align", "view.panel.layer_depth", "view.panel.motion_editor"];
+// The AI Assistant panel opens with Ctrl+Alt+I through its command (`view.assistant`).
+pub const VIEW_UNBOUND: &[&str] = &["view.panel.align", "view.panel.layer_depth", "view.panel.motion_editor", "view.panel.assistant"];
 
 impl App {
     /// Show the last update's result once the native window begins drawing.
@@ -824,6 +828,8 @@ impl App {
             updates: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             remote: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            assistant: Default::default(),
             s: session,
             tool: Tool::Select,
             view: StageView { zoom: 1.0, pixels_per_point: None, pan: egui::Vec2::ZERO, fit: true, fitted: None, clip_to_stage: false },
@@ -1661,6 +1667,9 @@ impl App {
                 self.recovery.show = true;
             }
             Some("licenses") => self.show_licenses = true,
+            // Commands › AI Assistant: the chat window, with no conversation yet.
+            #[cfg(not(target_arch = "wasm32"))]
+            Some("assistant") => crate::assistant::open(self),
             Some("find") => {
                 // Find and Replace (ADR 0058): a caption on the stage and the sample's names hold
                 // "ball"; the results listed, the first one gone to.
@@ -3863,6 +3872,13 @@ impl App {
             crate::shape_hints::add(self);
             return;
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        if id == "view.assistant" {
+            // Commands › AI Assistant (Ctrl+Alt+I): its chat window (headless, the command
+            // lists the services).
+            crate::assistant::open(self);
+            return;
+        }
         if id == "find.search" {
             // Edit › Find and Replace (Ctrl+F): its window (headless, the command searches).
             crate::find_panel::open(self);
@@ -5015,6 +5031,8 @@ impl App {
         crate::workspaces_window::show(self, &ctx);
         crate::macros_ui::show(self, &ctx);
         crate::find_panel::show(self, &ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::assistant::show(self, &ctx);
         crate::brush_panel::show(self, &ctx);
         crate::publish_panel::show(self, &ctx);
         crate::video_import::window(self, &ctx);

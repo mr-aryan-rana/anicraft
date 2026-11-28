@@ -113,6 +113,11 @@ fn all_keys() -> BTreeSet<Key> {
     use anicraft_engine::doc::{self, actions};
     use anicraft_engine::{cmds_brush::PaintMode, cmds_erase::EraseMode};
     doc::BlendMode::ALL.iter().for_each(|m| add(m.label()));
+    #[cfg(not(target_arch = "wasm32"))]
+    anicraft_engine::assistant::PROVIDERS.iter().for_each(|p| {
+        add(p.name);
+        add(p.short);
+    });
     doc::Filter::KINDS.iter().for_each(|(_, l)| add(l));
     doc::FilterSide::ALL.iter().for_each(|s| add(s.label()));
     doc::Easing::PRESETS.iter().for_each(|(n, _)| add(n));

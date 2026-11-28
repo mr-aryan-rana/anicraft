@@ -95,11 +95,31 @@ pub enum Icon {
     PanelHistory,
     PanelOutput,
     PanelActions,
+    /// The AI Assistant's floating button (AniCraft original).
+    Assistant,
+    /// Send a message: an arrow up (AniCraft original).
+    Send,
+    /// Stop what is running: a rounded square (AniCraft original).
+    Stop,
+    /// The AI Assistant's services (AniCraft originals, not the companies' marks): code brackets
+    /// with a spark (Claude Code), a hexagon with a prompt (Codex), two circles (Gemini), and a
+    /// grid with a plus (open-source and API services).
+    SvcClaude,
+    SvcCodex,
+    SvcGemini,
+    SvcMore,
 }
 
 impl Icon {
     #[cfg(test)]
-    pub const ALL: [Icon; 81] = [
+    pub const ALL: [Icon; 88] = [
+        Icon::Assistant,
+        Icon::SvcClaude,
+        Icon::SvcCodex,
+        Icon::SvcGemini,
+        Icon::SvcMore,
+        Icon::Send,
+        Icon::Stop,
         Icon::PanelProperties,
         Icon::PanelSwatches,
         Icon::PanelLibrary,
@@ -306,6 +326,15 @@ impl Icon {
             Icon::PanelHistory => ("anicraft-panel-history", false),
             Icon::PanelOutput => ("anicraft-panel-output", false),
             Icon::PanelActions => ("anicraft-panel-actions", false),
+            // Two four-pointed sparkles, a large and a small one: the AI Assistant (AniCraft
+            // original, on Lucide's grid).
+            Icon::Assistant => ("anicraft-assistant", false),
+            Icon::Send => ("anicraft-send", false),
+            Icon::Stop => ("anicraft-stop", false),
+            Icon::SvcClaude => ("anicraft-svc-claude", false),
+            Icon::SvcCodex => ("anicraft-svc-codex", false),
+            Icon::SvcGemini => ("anicraft-svc-gemini", false),
+            Icon::SvcMore => ("anicraft-svc-more", false),
         }
     }
 }
@@ -373,6 +402,13 @@ static FILES: &[(&str, &str)] = &[
     ("anicraft-camera", include_str!("../assets/icons/anicraft-camera.svg")),
     ("anicraft-bone", include_str!("../assets/icons/anicraft-bone.svg")),
     ("anicraft-bind", include_str!("../assets/icons/anicraft-bind.svg")),
+    ("anicraft-assistant", include_str!("../assets/icons/anicraft-assistant.svg")),
+    ("anicraft-send", include_str!("../assets/icons/anicraft-send.svg")),
+    ("anicraft-stop", include_str!("../assets/icons/anicraft-stop.svg")),
+    ("anicraft-svc-claude", include_str!("../assets/icons/anicraft-svc-claude.svg")),
+    ("anicraft-svc-codex", include_str!("../assets/icons/anicraft-svc-codex.svg")),
+    ("anicraft-svc-gemini", include_str!("../assets/icons/anicraft-svc-gemini.svg")),
+    ("anicraft-svc-more", include_str!("../assets/icons/anicraft-svc-more.svg")),
     ("anicraft-parent", include_str!("../assets/icons/anicraft-parent.svg")),
     ("anicraft-active-layer", include_str!("../assets/icons/anicraft-active-layer.svg")),
     ("anicraft-warp", include_str!("../assets/icons/anicraft-warp.svg")),

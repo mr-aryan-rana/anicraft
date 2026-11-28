@@ -50,6 +50,7 @@ pub fn panel_topic(p: Panel) -> &'static str {
         Panel::Output => "workspace.md#colour-and-output",
         Panel::Swatches => "drawing.md#swatches",
         Panel::Tools => "drawing.md#the-tools",
+        Panel::Assistant => "workspace.md#the-ai-assistant-panel",
     }
 }
 

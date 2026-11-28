@@ -349,6 +349,24 @@ The status bar along the bottom is worth a glance now and then:
 * On the right are the pointer's stage position, when autosave last ran, how long the stage
   took to draw and on what, and how many undo steps are kept.
 
+## The AI Assistant panel
+
+The AI Assistant panel (Commands › AI Assistant, Ctrl+Alt+I, or the round sparkle button on
+the stage) is a chat with an AI service that draws and animates for you: "draw a red ball on the
+left and make it bounce to the right over 24 frames". Like any panel, drag it by its tab to dock
+it on a side, stack it with other panels or leave it floating; drag the round button anywhere
+you like.
+
+* The gear opens its settings: the service (OpenAI, Claude, Gemini, NVIDIA, OpenRouter, Groq,
+  Ollama on this computer, or any OpenAI-compatible address) and its key. They open by
+  themselves until a key is saved.
+* Pick the model under the message box. Each model is checked once when you pick it; one that
+  can't be used here is marked with a cross.
+* The picture button attaches an image file or the current frame, for services that take
+  pictures. Every message also tells the AI the scene, frame, layers and selection you are on.
+* Every change it makes is an ordinary step: Ctrl+Z undoes it.
+* The clock button lists your earlier chats; the plus starts a new one.
+
 ## Undo and History
 
 **Edit › Undo** (**Ctrl+Z**) and **Edit › Redo** (**Ctrl+Y**) work for everything that

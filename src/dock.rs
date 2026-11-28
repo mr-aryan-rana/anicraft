@@ -31,11 +31,14 @@ pub enum Panel {
     Swatches,
     /// The tools (ADR 0087): a slim bar on a side of the editor, or a panel like the others.
     Tools,
+    /// Commands › AI Assistant: the chat with an AI service that edits the document
+    /// (`src/assistant.rs`). Docks, tabs and floats like any panel.
+    Assistant,
 }
 
 impl Panel {
     /// In the Window menu's order.
-    pub const ALL: [Panel; 13] = [Panel::Actions, Panel::Align, Panel::Colour, Panel::History, Panel::LayerDepth, Panel::Library, Panel::MotionEditor, Panel::MovieExplorer, Panel::Output, Panel::Properties, Panel::Swatches, Panel::Timeline, Panel::Tools];
+    pub const ALL: [Panel; 14] = [Panel::Actions, Panel::Assistant, Panel::Align, Panel::Colour, Panel::History, Panel::LayerDepth, Panel::Library, Panel::MotionEditor, Panel::MovieExplorer, Panel::Output, Panel::Properties, Panel::Swatches, Panel::Timeline, Panel::Tools];
 
     /// Its machine name, in the preferences (English, never translated).
     pub fn id(self) -> &'static str {
@@ -53,6 +56,7 @@ impl Panel {
             Panel::Output => "output",
             Panel::Swatches => "swatches",
             Panel::Tools => "tools",
+            Panel::Assistant => "assistant",
         }
     }
 
@@ -73,6 +77,7 @@ impl Panel {
             Panel::Output => "view.panel.output",
             Panel::Swatches => "view.panel.swatches",
             Panel::Tools => "view.panel.tools",
+            Panel::Assistant => "view.panel.assistant",
         }
     }
 
@@ -100,6 +105,7 @@ impl Panel {
             Panel::Output => tr_noop!("Output"),
             Panel::Swatches => tr_noop!("Swatches"),
             Panel::Tools => tr_noop!("Tools"),
+            Panel::Assistant => tr_noop!("AI Assistant"),
         }
     }
 
@@ -112,6 +118,7 @@ impl Panel {
             Panel::Align => [300.0, 140.0],
             Panel::Swatches => [300.0, 300.0],
             Panel::LayerDepth => [440.0, 260.0],
+            Panel::Assistant => [420.0, 640.0],
             // Two columns of tools.
             Panel::Tools => [MIN_FLOAT, 520.0],
             _ => [320.0, 460.0],
@@ -720,6 +727,8 @@ fn default_home(p: Panel) -> Home {
         // width for its tracks.
         Panel::LayerDepth => (Side::Right, Some(Panel::Library)),
         Panel::Tools => (Side::Left, None),
+        // Its own group on the right, where the chat has the height it needs.
+        Panel::Assistant => (Side::Right, None),
     };
     Home { side, near, floating: p == Panel::Actions, beside: None, bar: p == Panel::Tools }
 }

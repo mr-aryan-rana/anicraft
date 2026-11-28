@@ -147,6 +147,13 @@ rfd.workspace = true
 arboard = { version = "3.6", default-features = false, features = ["image-data"] }
 # Sound output (Apache-2.0): WASAPI on Windows, CoreAudio on macOS, ALSA on Linux and the BSDs.
 cpal = { version = "0.18", optional = true }
+# The AI Assistant window (Commands › AI Assistant): HTTPS to the service the person picks.
+# MIT OR Apache-2.0, already in the tree through craft-update.
+ureq = "3.5"
+# The assistant's API keys, kept in the system's credential store (Windows Credential Manager,
+# the macOS Keychain, the Secret Service on Linux), never in a file AniCraft writes. MIT OR
+# Apache-2.0. Each feature only builds on its own system.
+keyring = { version = "3", features = ["windows-native", "apple-native", "async-secret-service", "tokio", "crypto-rust"] }
 
 # macOS hands a double-clicked document to the app as an Apple Event, which winit 0.30 doesn't
 # deliver (ADR 0062). This small crate (MIT OR Apache-2.0, ~170 lines, read in full) registers the

@@ -69,7 +69,7 @@ pub fn port(app: &App) -> Option<u16> {
 }
 
 /// Whether the person is in the middle of an edit a remote one must not join.
-fn person_is_dragging(app: &App, ctx: &egui::Context) -> bool {
+pub(crate) fn person_is_dragging(app: &App, ctx: &egui::Context) -> bool {
     app.drag != Drag::None || app.plugin_dialog.is_some() || app.audio_keys.is_some() || (app.s.in_gesture() && ctx.egui_is_using_pointer())
 }
 
@@ -115,7 +115,7 @@ pub fn finish(app: &mut App) {
 
 /// The window as the tools' host: commands run with the follow-up the person's own get (the
 /// status line, the view a new document resets, Open Recent).
-struct Live<'a>(&'a mut App);
+pub(crate) struct Live<'a>(pub(crate) &'a mut App);
 
 impl mcp::Host for Live<'_> {
     fn session(&self) -> &Session {

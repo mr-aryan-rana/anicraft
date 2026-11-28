@@ -1,6 +1,6 @@
 # Command reference
 
-Everything you can do in AniCraft is a command: the menus, the shortcuts, the command palette (**Ctrl+K**, macOS **⌘K**), `anicraft-cli` and AI assistants over MCP all run the same 406 commands, listed here by menu. The id is what scripts and [working headless](../working-headless.md) use; the parameters are what a command takes as JSON. Commands that change the document are one undo step each. Your own shortcuts (**Help › Keyboard Shortcuts**) replace the defaults shown here; see the [shortcut reference](shortcuts.md).
+Everything you can do in AniCraft is a command: the menus, the shortcuts, the command palette (**Ctrl+K**, macOS **⌘K**), `anicraft-cli` and AI assistants over MCP all run the same 407 commands, listed here by menu. The id is what scripts and [working headless](../working-headless.md) use; the parameters are what a command takes as JSON. Commands that change the document are one undo step each. Your own shortcuts (**Help › Keyboard Shortcuts**) replace the defaults shown here; see the [shortcut reference](shortcuts.md).
 
 This page is generated from the command registry, so it always matches the version of AniCraft it came with.
 
@@ -289,6 +289,8 @@ This page is generated from the command registry, so it always matches the versi
 
 ## Commands
 
+- **AI Assistant…** `view.assistant` · **Ctrl+Alt+I** (macOS **⌥⌘I**)
+  Parameters: `{} → {providers: [{id, name, base_url, protocol, needs_key}]}: the AI services the app's assistant can use; the app opens its chat window (keys stay in the system's credential store, never in the document)`
 - **Install Plug-in…** `plugin.install`
   Parameters: `{path: a .wasm plug-in, confirm? (when it replaces an installed plug-in's file)} validates and installs it; with a plug-ins folder it is copied there`
 - **Manage Plug-ins…** `plugin.list`
