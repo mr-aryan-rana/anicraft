@@ -32,8 +32,12 @@ use std::time::{Duration, Instant};
 
 /// Longest one answer may take.
 const TIMEOUT: Duration = Duration::from_secs(600);
-/// Rounds for one message: the first, and up to two more to fix steps that failed.
-pub const MAX_ROUNDS: usize = 3;
+/// Rounds for one message: the first, then more to fix steps that failed or, for a drawing, to
+/// look at the frame and correct it ([`LOOKS`]).
+pub const MAX_ROUNDS: usize = 6;
+/// How many times an app is shown the frame after a drawing's steps ran, to check and correct it
+/// (or to go on, such as posing the parts it built).
+pub const LOOKS: usize = 2;
 /// Most of the conversation sent back each time, in turns.
 const KEEP_TURNS: usize = 40;
 /// How much of an app's error output is shown.
@@ -329,6 +333,36 @@ lose work or replace a file need \"confirm\": true: ask the person first. Before
 a sentence or two what you are doing. If no change is needed, answer without a block. Keep \
 answers short.";
 
+/// How to draw and animate well: sent to the apps, and to the API services with their tools.
+// i18n-exempt: read by the model, not shown
+pub const DRAWING: &str = "Drawing well:
+- Plan first: the stage size is in the document below; place things with real coordinates on it. \
+Draw with draw.path (SVG path data with curves: C and Q) for organic shapes such as heads, hair, \
+hands and clothes, not only ellipses and rectangles. Give fills and a darker outline \
+(stroke, stroke_width 2-3).
+- A reference picture: when the person attaches one and asks you to draw from it, first put it \
+on the stage to work over: file.import {path, layer: \"new\"}, then layer.rename it \"Reference\" \
+and layer.set_properties {type: \"guide\", locked: true, opacity: 40} (a guide layer never shows in \
+the movie). Then draw the character on new layers over it, matching its proportions and colours.
+- A character that moves: build every body part that moves as its own graphic symbol on its \
+own named layer (head, torso, upper and lower arm, upper and lower leg, each side): draw the \
+part, select it (layer.select {index: 0, select: true} selects the top layer's artwork) and \
+modify.convert_to_symbol {name}; then modify.transformation_point {x, y} on its joint (shoulder, \
+elbow, hip, knee) so it turns about it. layer.new puts a new layer on top (index 0); the parts \
+behind (the far arm and leg) go on layers below.
+- Then pose it, in a later round (you'll be sent the layers' ids): timeline.insert_frame \
+{all_layers: true, frame: last}; for each part and pose keyframe: timeline.insert_keyframe \
+{layer, frame}, timeline.goto {frame}, layer.select {layer, select: true}, element.set_transform \
+{rotation} (and x, y for the body's bob); then timeline.create_tween {layer, frame} on each \
+keyframe but the last.
+- A walk cycle (24 frames at 24 fps): keys at 0, 6, 12, 18 and 24 (24 the same as 0, so it \
+loops). 0 contact: front leg forward heel down, back leg behind, arms opposite to the legs. 3 down: \
+body lowest, knees bent. 6 passing: legs together under the body; 9 up: body highest. 12 is the \
+contact on the other side (legs and arms swapped); 18 passing again. Thighs swing about \
++-25 degrees, shins bend 0-40 degrees behind, arms swing about +-20 degrees, the body bobs 6-10 px.
+- Keep the request whole: draw the whole character before animating, and animate every part, \
+not one shape sliding along a path.";
+
 /// Namespaces an app never needs to draw or animate: files, publishing, the person's
 /// preferences, plug-ins, saved commands, the desktop, the window's views and helpers.
 const LEFT_OUT: [&str; 13] = ["file", "publish", "prefs", "plugin", "macro", "recent", "desktop", "recovery", "template", "control", "find", "explorer", "raw"];
@@ -343,7 +377,8 @@ fn catalog() -> &'static str {
     C.get_or_init(|| {
         anicraft_engine::commands()
             .iter()
-            .filter(|c| c.id != "view.assistant" && !LEFT_OUT.contains(&c.id.split('.').next().unwrap_or("")))
+            // file.import stays: a reference picture goes on the stage to draw over.
+            .filter(|c| c.id != "view.assistant" && (c.id == "file.import" || !LEFT_OUT.contains(&c.id.split('.').next().unwrap_or(""))))
             .filter(|c| !c.id.starts_with("view.") || c.mutates)
             .map(|c| {
                 let summary: String = c.params.chars().take(SUMMARY_CHARS).collect();
@@ -385,16 +420,62 @@ fn transcript(turns: &[Turn]) -> String {
 }
 
 /// Everything the app is sent for one answer; `images` are pictures the person attached to the
-/// last message, saved where the app can look at them.
-pub fn prompt(state: &str, turns: &[Turn], images: &[PathBuf]) -> String {
-    let pictures = if images.is_empty() {
-        String::new()
-    } else {
+/// last message, saved where the app can look at them; `imports` are the same pictures where
+/// file.import can read them; `look` is the frame as it is now, after the app's steps ran.
+pub fn prompt(state: &str, turns: &[Turn], images: &[PathBuf], imports: &[PathBuf], look: Option<&Path>) -> String {
+    let mut pictures = String::new();
+    if !images.is_empty() {
         // i18n-exempt: read by the model, not shown
-        format!("\n\n## Pictures the person attached (look at them)\n{}", images.iter().map(|p| format!("- {}", p.display())).collect::<Vec<_>>().join("\n"))
-    };
+        pictures.push_str(&format!("\n\n## Pictures the person attached (look at them)\n{}", images.iter().map(|p| format!("- {}", p.display())).collect::<Vec<_>>().join("\n")));
+    }
+    if !imports.is_empty() {
+        // i18n-exempt: read by the model, not shown
+        pictures.push_str(&format!("\n\nThe same pictures for file.import (its path): {}", imports.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", ")));
+    }
+    if let Some(look) = look {
+        // i18n-exempt: read by the model, not shown
+        pictures.push_str(&format!("\n\n## Check your work\nYour steps ran. This picture is the current frame as it looks now: {}\nLook at it and compare it with what the person asked (and their reference picture). If something is missing, misplaced, the wrong size or colour, or doesn't look like what was asked, send steps that fix it (edit.undo takes back a step). If there is more to do, such as posing the parts you built, send those steps. If it is right and finished, answer in one sentence with no block.", look.display()));
+    }
     // i18n-exempt: read by the model, not shown
-    format!("{INSTRUCTIONS}\n\n## AniCraft commands (id: params)\n{}\n\n## The document now\n{state}{pictures}\n\n## The conversation so far (answer the last message)\n{}\n", catalog(), transcript(turns))
+    format!("{INSTRUCTIONS}\n\n{DRAWING}\n\n## AniCraft commands (id: params)\n{}\n\n## The document now\n{state}{pictures}\n\n## The conversation so far (answer the last message)\n{}\n", catalog(), transcript(turns))
+}
+
+/// Whether a message asks for something drawn or animated (or brings a picture): such answers
+/// get more thought and a look at the frame afterwards.
+pub fn wants_drawing(message: &str, has_pictures: bool) -> bool {
+    // i18n-exempt: words matched in the person's message, not shown
+    const WORDS: [&str; 18] = ["draw", "creat", "animat", "character", "walk", "jump", "bounce", "cycle", "scene", "sketch", "illustrat", "design", "paint", "pose", "person", "girl", "boy", "logo"];
+    let m = message.to_lowercase();
+    has_pictures || WORDS.iter().any(|w| m.contains(w))
+}
+
+/// A picture saved in the app's folder for it to look at, as `name`.
+pub fn save_picture(pic: &Picture, name: &str) -> Option<PathBuf> {
+    let dir = work_dir().ok()?.join("attachments");
+    std::fs::create_dir_all(&dir).ok()?;
+    let path = dir.join(name);
+    std::fs::write(&path, base64_decode(&pic.data)?).ok()?;
+    Some(path)
+}
+
+/// The attached pictures copied into `dir` (the folder file.import may read), as
+/// `reference-1.png` and on.
+pub fn import_copies(pictures: &[Picture], dir: Option<&Path>) -> Vec<PathBuf> {
+    let Some(dir) = dir else { return Vec::new() };
+    if pictures.iter().all(|p| p.data.is_empty()) || std::fs::create_dir_all(dir).is_err() {
+        return Vec::new();
+    }
+    pictures
+        .iter()
+        .enumerate()
+        .filter_map(|(i, p)| {
+            let ext = p.mime.rsplit('/').next().unwrap_or("png").replace("jpeg", "jpg");
+            // i18n-exempt: a file's name on disk
+            let path = dir.join(format!("reference-{}.{ext}", i + 1));
+            std::fs::write(&path, base64_decode(&p.data)?).ok()?;
+            Some(path)
+        })
+        .collect()
 }
 
 /// Standard or URL-safe base64, padding optional.
@@ -504,7 +585,8 @@ fn claude_json(out: &str) -> Option<(String, Option<Usage>)> {
     Some((text, crate::assistant_net::usage_anthropic(&v)))
 }
 
-pub fn run(provider: &str, program: &Path, model: &str, prompt: String, images: &[PathBuf], cancel: Arc<AtomicBool>) -> Result<(String, Option<Usage>), String> {
+/// `deep`: a drawing, which gets more thought (slower, but the result is much better).
+pub fn run(provider: &str, program: &Path, model: &str, prompt: String, images: &[PathBuf], deep: bool, cancel: Arc<AtomicBool>) -> Result<(String, Option<Usage>), String> {
     // Tests click every control: they never start a program, open a terminal or go online.
     if cfg!(test) {
         return Err(String::new());
@@ -525,9 +607,10 @@ pub fn run(provider: &str, program: &Path, model: &str, prompt: String, images: 
         "codex" => {
             // The answer comes on standard output (its progress goes to standard error). Not
             // `--output-last-message`: Codex refuses to write that file in some folders ("path
-            // contains a reparse point"). Low reasoning effort: AniCraft's steps need little
-            // thought, and answers come several times faster.
-            cmd.args(["exec", "--skip-git-repo-check", "--sandbox", "read-only", "--color", "never", "-c", "model_reasoning_effort=low"]);
+            // contains a reparse point"). Low reasoning effort for small edits, where answers
+            // come several times faster; medium for a drawing, which needs the planning.
+            let effort = if deep { "model_reasoning_effort=medium" } else { "model_reasoning_effort=low" };
+            cmd.args(["exec", "--skip-git-repo-check", "--sandbox", "read-only", "--color", "never", "-c", effort]);
             if chosen {
                 cmd.args(["-m", model]);
             }
@@ -541,7 +624,7 @@ pub fn run(provider: &str, program: &Path, model: &str, prompt: String, images: 
             // AniCraft's: the request goes to a file in this empty folder, and the line says read it.
             // Its sandbox keeps it from running anything on the computer.
             // i18n-exempt: command-line flags and an instruction read by the model
-            cmd.args(["--sandbox", "--effort", "low", "--print-timeout", "600s", "-p=Read the file anicraft-request.md in this folder and answer it exactly as it asks. Do not create, change or delete any file."]);
+            cmd.args(["--sandbox", "--effort", if deep { "medium" } else { "low" }, "--print-timeout", "600s", "-p=Read the file anicraft-request.md in this folder and answer it exactly as it asks. Do not create, change or delete any file."]);
             if chosen {
                 cmd.args(["--model", model]);
             }
@@ -661,10 +744,23 @@ mod tests {
             Turn::Assistant { text: "Drawing.".into(), calls: vec![Call { id: "a".into(), name: "anicraft_run_script".into(), args: json!({"steps": [{"command": "draw.oval"}]}) }], raw: None, usage: None },
             Turn::Results(vec![crate::assistant_net::ToolOut { call_id: "a".into(), text: "draw.oval: missing x".into(), is_error: true, png: None }]),
         ];
-        let p = prompt("[state: 2 layers]", &turns, &[]);
+        let p = prompt("[state: 2 layers]", &turns, &[], &[], None);
         assert!(p.contains("draw.rect:") && p.contains("[state: 2 layers]") && p.contains("Person: draw a ball"));
         assert!(p.contains("steps sent: draw.oval") && p.contains("failed: draw.oval: missing x"));
         assert!(!p.contains("view.assistant:"), "the app isn't told to open its own chat");
+        assert!(p.contains("file.import:") && !p.contains("file.save:"), "it may import a reference picture, nothing else from files");
+        assert!(!p.contains("Check your work") && p.contains("walk cycle"));
+        let look = prompt("[state]", &turns, &[], &[PathBuf::from("reference-1.png")], Some(Path::new("frame-now.png")));
+        assert!(look.contains("Check your work") && look.contains("frame-now.png") && look.contains("reference-1.png"));
+    }
+
+    /// Drawing requests (or a picture) get more thought and a look at the frame; small edits don't.
+    #[test]
+    fn drawing_requests_are_told_apart() {
+        assert!(wants_drawing("Draw a red ball and make it bounce", false));
+        assert!(wants_drawing("create this character and animate it walking", false));
+        assert!(wants_drawing("like this", true));
+        assert!(!wants_drawing("delete the second layer", false));
     }
 
     /// Every answer reads the command list first: it holds what drawing and animating need, a

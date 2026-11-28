@@ -103,6 +103,11 @@ pub struct Assistant {
     queue: VecDeque<Call>,
     outs: Vec<ToolOut>,
     rounds: usize,
+    /// How many times an app was shown the frame for this message, and the frame to show it next.
+    looks: usize,
+    look: Option<Picture>,
+    /// Where file.import may read (the document's folder): the attached pictures go there too.
+    files_dir: Option<PathBuf>,
     /// The service of the exchange under way.
     service: Option<Service>,
     /// The last thing to tell the person, and whether it is a problem.
@@ -312,7 +317,10 @@ impl Assistant {
         let (tx, rx) = channel();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(net::chat(&svc, SYSTEM, &turns, &tools));
+            let system = format!("{SYSTEM}
+
+{}", crate::assistant_cli::DRAWING);
+            let _ = tx.send(net::chat(&svc, &system, &turns, &tools));
             ctx.request_repaint();
         });
         self.waiting = Some(rx);
@@ -348,6 +356,8 @@ impl Assistant {
         self.started = Some(std::time::Instant::now());
         self.input.clear();
         self.rounds = 0;
+        self.looks = 0;
+        self.look = None;
         self.notice = None;
         self.request(ctx, None);
     }
@@ -365,14 +375,21 @@ impl Assistant {
         // The pictures attached to the last message, as files the app can look at.
         let pictures: Vec<Picture> = self.turns.iter().rev().find_map(|t| if let Turn::User { pictures, .. } = t { Some(pictures.clone()) } else { None }).unwrap_or_default();
         let images = crate::assistant_cli::picture_files(&pictures);
-        let prompt = crate::assistant_cli::prompt(&state, &self.turns, &images);
+        let imports = crate::assistant_cli::import_copies(&pictures, self.files_dir.as_deref());
+        let message = self.turns.iter().rev().find_map(|t| if let Turn::User { text, .. } = t { Some(text.clone()) } else { None }).unwrap_or_default();
+        let deep = crate::assistant_cli::wants_drawing(&message, !pictures.is_empty());
+        // After a drawing's steps ran: the frame as it looks now, to check it.
+        // i18n-exempt: a file's name on disk
+        let look = self.look.take().and_then(|pic| crate::assistant_cli::save_picture(&pic, "frame-now.png"));
+        let prompt = crate::assistant_cli::prompt(&state, &self.turns, &images, &imports, look.as_deref());
+        let images: Vec<PathBuf> = images.into_iter().chain(look).collect();
         let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
         self.cancel = Some(cancel.clone());
         let round = self.rounds;
         let (tx, rx) = channel();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let answer = crate::assistant_cli::run(id, &program, &svc.model, prompt, &images, cancel).map(|(a, usage)| crate::assistant_cli::reply(&a, round, usage));
+            let answer = crate::assistant_cli::run(id, &program, &svc.model, prompt, &images, deep, cancel).map(|(a, usage)| crate::assistant_cli::reply(&a, round, usage));
             let _ = tx.send(answer);
             ctx.request_repaint();
         });
@@ -552,11 +569,16 @@ fn read_picture(path: &Path) -> Result<Picture, String> {
     Ok(Picture { name, mime: mime.to_string(), data: anicraft_doc::base64_encode(&bytes) })
 }
 
-/// The current frame as a picture to send (as `anicraft_render` draws it).
+/// The current frame drawn as a PNG (as `anicraft_render` draws it), in base64.
+fn frame_png(app: &mut App) -> Option<String> {
+    let shot = anicraft_cli::mcp::call_tool(&mut crate::remote::Live(app), "anicraft_render", &serde_json::json!({}));
+    shot.ok().and_then(|v| v.get("content").and_then(Value::as_array).and_then(|items| items.iter().find_map(|i| i.get("data").and_then(Value::as_str).map(str::to_string))))
+}
+
+/// The current frame as a picture to send.
 fn attach_frame(app: &mut App) {
     let frame = app.s.frame;
-    let shot = anicraft_cli::mcp::call_tool(&mut crate::remote::Live(app), "anicraft_render", &serde_json::json!({}));
-    let data = shot.ok().and_then(|v| v.get("content").and_then(Value::as_array).and_then(|items| items.iter().find_map(|i| i.get("data").and_then(Value::as_str).map(str::to_string))));
+    let data = frame_png(app);
     match data {
         Some(data) => app.assistant.cur().attached.push(Picture { name: tr!("Frame {number}", number = frame + 1), mime: "image/png".into(), data }),
         None => app.assistant.cur().notice = Some((tr!("The current frame couldn't be drawn.").into(), true)),
@@ -918,16 +940,29 @@ fn poll_tab(app: &mut App, ctx: &egui::Context, i: usize) {
         let out = run_tool(app, &call);
         app.assistant.tabs[i].outs.push(out);
     }
-    // An app hears back only when its steps failed, with the document as it is now.
+    app.assistant.tabs[i].files_dir = files_folder(app);
+    // An app hears back when its steps failed, with the document as it is now; after a
+    // drawing's steps ran, it is also shown the frame to check and correct it.
     let app_turn = app.assistant.tabs[i].service.as_ref().is_some_and(|s| s.protocol == Protocol::App) && !app.assistant.tabs[i].outs.is_empty();
     let state = app_turn.then(|| app_state(app));
+    let look = {
+        let a = &app.assistant.tabs[i];
+        let drawing = a.turns.iter().rev().find_map(|t| if let Turn::User { text, pictures, .. } = t { Some(crate::assistant_cli::wants_drawing(text, !pictures.is_empty())) } else { None }).unwrap_or(false);
+        app_turn && drawing && a.looks < crate::assistant_cli::LOOKS && a.rounds < crate::assistant_cli::MAX_ROUNDS && !a.outs.iter().any(|o| o.is_error)
+    };
+    let shot = if look { frame_png(app) } else { None };
     let a = &mut app.assistant.tabs[i];
     if !a.outs.is_empty() {
         let failed = a.outs.iter().any(|o| o.is_error);
         a.turns.push(Turn::Results(std::mem::take(&mut a.outs)));
         a.unsaved = true;
         if app_turn {
-            if failed && a.rounds < crate::assistant_cli::MAX_ROUNDS {
+            if let Some(data) = shot {
+                a.looks += 1;
+                // i18n-exempt: a file's name, read by the model
+                a.look = Some(Picture { name: "frame-now.png".into(), mime: "image/png".into(), data });
+                a.request(ctx, state);
+            } else if failed && a.rounds < crate::assistant_cli::MAX_ROUNDS {
                 a.request(ctx, state);
             } else {
                 a.service = None;
