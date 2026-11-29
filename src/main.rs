@@ -100,6 +100,8 @@ mod assistant;
 #[cfg(not(target_arch = "wasm32"))]
 mod assistant_cli;
 #[cfg(not(target_arch = "wasm32"))]
+mod assistant_character;
+#[cfg(not(target_arch = "wasm32"))]
 mod assistant_keys;
 #[cfg(not(target_arch = "wasm32"))]
 mod assistant_net;

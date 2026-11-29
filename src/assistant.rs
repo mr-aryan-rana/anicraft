@@ -110,6 +110,8 @@ pub struct Assistant {
     files_dir: Option<PathBuf>,
     /// The service of the exchange under way.
     service: Option<Service>,
+    /// A character being built from a picture on layers (assistant_character).
+    character: Option<crate::assistant_character::Job>,
     /// The last thing to tell the person, and whether it is a problem.
     notice: Option<(String, bool)>,
 }
@@ -174,7 +176,7 @@ impl Assistant {
     }
 
     fn busy(&self) -> bool {
-        self.waiting.is_some() || !self.queue.is_empty() || !self.outs.is_empty()
+        self.waiting.is_some() || !self.queue.is_empty() || !self.outs.is_empty() || self.character.is_some()
     }
 
     fn base_url(&self) -> String {
@@ -359,6 +361,17 @@ impl Assistant {
         self.looks = 0;
         self.look = None;
         self.notice = None;
+        // A picture to draw: AniCraft traces it and builds the layers, the AI only labels.
+        if let Some(Turn::User { text, pictures, .. }) = self.turns.last()
+            && let (Some(picture), Some(service)) = (pictures.first(), self.service.clone())
+            && crate::assistant_character::wanted(text, true)
+        {
+            let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            self.cancel = Some(cancel.clone());
+            self.character = Some(crate::assistant_character::Job::new(text.clone(), picture.clone(), service, self.prov().id, cancel, Arc::default()));
+            ctx.request_repaint();
+            return;
+        }
         self.request(ctx, None);
     }
 
@@ -415,6 +428,7 @@ impl Assistant {
             self.turns.push(Turn::Results(std::mem::take(&mut self.outs)));
         }
         self.service = None;
+        self.character = None;
         self.notice = Some((tr!("Stopped.").into(), false));
     }
 }
@@ -799,7 +813,7 @@ pub fn open(app: &mut App) {
 
 /// The folder the assistant's commands may read and write: the document's, or the settings
 /// folder's `Assistant files` while the document is unsaved.
-fn files_folder(app: &App) -> Option<PathBuf> {
+pub(crate) fn files_folder(app: &App) -> Option<PathBuf> {
     // i18n-exempt: a folder's name on disk, the same in every language
     app.s.path.as_deref().and_then(Path::parent).filter(|p| !p.as_os_str().is_empty()).map(Path::to_path_buf).or_else(|| crate::platform::config_dir().map(|d| d.join("Assistant files")))
 }
@@ -829,8 +843,40 @@ fn landing_folder(dir: &Path) -> Option<PathBuf> {
     (!same).then_some(real)
 }
 
+/// A character being built from a picture: one step, and its end (the answer, or the usual
+/// exchange when it couldn't, or to add the motion the message asked for).
+fn poll_character(app: &mut App, ctx: &egui::Context, i: usize) {
+    use crate::assistant_character::Outcome;
+    let Some(job) = app.assistant.tabs[i].character.take() else { return };
+    match crate::assistant_character::step(app, ctx, job) {
+        Outcome::Going(job) => {
+            app.assistant.tabs[i].character = Some(job);
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
+        Outcome::Built { text, usage, motion } => {
+            let state = motion.then(|| app_state(app));
+            let a = &mut app.assistant.tabs[i];
+            a.turns.push(Turn::Assistant { text, calls: Vec::new(), raw: None, usage });
+            a.unsaved = true;
+            a.rounds += 1;
+            if motion {
+                a.request(ctx, state);
+            } else {
+                a.service = None;
+            }
+        }
+        Outcome::Failed(e) => {
+            let state = app_state(app);
+            let a = &mut app.assistant.tabs[i];
+            a.turns.push(Turn::Note(tr!("Couldn't build the layers by myself ({reason}): the AI does it instead.", reason = e)));
+            a.unsaved = true;
+            a.request(ctx, Some(state));
+        }
+    }
+}
+
 /// Runs one tool on the window's document.
-fn run_tool(app: &mut App, call: &Call) -> ToolOut {
+pub(crate) fn run_tool(app: &mut App, call: &Call) -> ToolOut {
     let fail = |text: String| ToolOut { call_id: call.id.clone(), text, is_error: true, png: None };
     // i18n-exempt: read by the model, not shown
     let Some(dir) = files_folder(app) else { return fail("there is no folder for files".into()) };
@@ -874,6 +920,7 @@ fn poll(app: &mut App, ctx: &egui::Context) {
 
 /// [`poll`] for one chat.
 fn poll_tab(app: &mut App, ctx: &egui::Context, i: usize) {
+    poll_character(app, ctx, i);
     let a = &mut app.assistant.tabs[i];
     a.poll_app_jobs();
     if let Some(rx) = &a.fetching {

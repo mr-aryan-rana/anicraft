@@ -842,7 +842,7 @@ mod tests {
 
         let imports = import_copies(&[picture], Some(&dir));
         let expected = dir.join("reference-1.png");
-        assert_eq!(imports, [expected.clone()]);
+        assert_eq!(imports, std::slice::from_ref(&expected));
         assert!(expected.is_file());
 
         let text = prompt("[state]", &[Turn::user("Animate this child")], &[], &imports, None);
