@@ -718,14 +718,59 @@ fn marquee_layer(s: &mut Session, r: &Rect, mut picked: Vec<ElementId>, partial:
             }
             // Only their bounds reached in: nothing of them is under the marquee.
             Some(_) => {}
-            // Too much to cut at once: they are selected whole.
-            None => picked.extend(partial.iter().copied()),
+            // Too much to cut at once (a traced picture's shapes, say): each is cut on its own,
+            // which is the same cut, since a layer's raw shapes never overlap. Taking them all
+            // whole would take a whole shirt for a box that only grazed its edge.
+            None => {
+                let (n, o, i, whole) = cut_one_by_one(s, r, &cutter, partial)?;
+                cut = n;
+                origin = o;
+                picked.extend(i.iter().copied());
+                picked.extend(whole);
+                inside_all = i;
+            }
         }
     } else {
         picked.extend(partial.iter().copied());
     }
     s.selection.extend_on(here, picked);
     Ok((cut, origin, inside_all))
+}
+
+/// [`marquee_layer`]'s cut, one raw shape at a time, for shapes too much to cut together: how
+/// many pieces it cut, each piece with its shape, the pieces inside, and the shapes too much to
+/// cut even alone that are mostly under `r` (selected whole). Such a shape that the marquee only
+/// grazes is left out: a box along a traced shirt's edge must not take the shirt.
+fn cut_one_by_one(s: &mut Session, r: &Rect, cutter: &Path, partial: &[ElementId]) -> Result<(usize, CutOrigin, Vec<ElementId>, Vec<ElementId>)> {
+    let here = s.layer;
+    let (mut cut, mut origin, mut inside_all, mut whole) = (0, Vec::new(), Vec::new(), Vec::new());
+    for &id in partial {
+        let existing = s.editable_keyframe()?.elements.clone();
+        let Some(i) = existing.iter().position(|e| e.id == id) else { continue };
+        let e = existing[i].clone();
+        let part = [Part::Shape(e.as_ref(), s.selection.contains(here, id))];
+        match merge::remerge_with(s, &part, Some(cutter)) {
+            Some(rm) if !rm.inside.is_empty() => {
+                origin.extend(rm.from.iter().map(|&(piece, _)| (piece, id)));
+                cut += rm.inside.len();
+                s.selection.retain(|l, x| l != here || x != id);
+                let mut inside = rm.inside;
+                inside.extend(rm.picked.iter().filter(|x| !inside.contains(x)).copied().collect::<Vec<_>>());
+                merge::replace(s, &[i], rm.out, false)?;
+                inside_all.extend(inside);
+            }
+            Some(_) => {}
+            None => {
+                let b = s.element_bounds_on(here, id);
+                let under = b.intersect(r);
+                let (all, part) = (b.width() * b.height(), under.width() * under.height());
+                if all > 0.0 && part * 2.0 >= all {
+                    whole.push(id);
+                }
+            }
+        }
+    }
+    Ok((cut, origin, inside_all, whole))
 }
 
 // ----- merging again ----------------------------------------------------------------------------

@@ -546,3 +546,35 @@ fn raw_drag_timings() {
         let _ = s.execute("element.translate", &json!({"dx": 0.5, "dy": 0, "snap": 10, "from": [10, 10]}));
     });
 }
+
+/// A traced picture's shapes are often too detailed to cut together. A marquee over them cuts
+/// each one on its own (the same cut, as a layer's raw shapes never overlap) instead of taking
+/// them all whole: a box that grazes a traced shirt's edge never takes the shirt.
+#[test]
+fn a_marquee_over_shapes_too_detailed_to_cut_together_cuts_each_one() {
+    let mut s = Session::new(anicraft_doc::Document::default());
+    // Two strips 0..1000 wide, 100 tall, one above the other, each with a top edge that zigzags
+    // through 12,000 points: each can be cut alone, both together are past what one cut takes.
+    let strip = |top: f32| {
+        let mut d = format!("M 0 {} L 0 {top}", top + 100.0);
+        let n = 12_000;
+        for i in 1..=n {
+            let x = 1000.0 * i as f32 / n as f32;
+            let y = top + if i % 2 == 0 { 0.0 } else { 0.5 };
+            d.push_str(&format!(" L {x} {y}"));
+        }
+        d.push_str(&format!(" L 1000 {} Z", top + 100.0));
+        d
+    };
+    run(&mut s, "draw.path", json!({"d": strip(0.0), "fill": "#ff0000", "stroke": null, "object": false}));
+    run(&mut s, "draw.path", json!({"d": strip(200.0), "fill": "#0000ff", "stroke": null, "object": false}));
+    assert_eq!(raw(&s).len(), 2, "two raw shapes");
+    let before: f32 = raw(&s).iter().filter(|e| is_fill(e)).map(|e| area(e)).sum();
+    // A box over the last 10 px of both.
+    let r = run(&mut s, "raw.select_rect", json!({"x0": 990, "y0": -10, "x1": 1100, "y1": 310}));
+    let sel = s.selection.clone();
+    let taken: f32 = s.visible_elements().iter().filter(|e| sel.has_id(e.id) && is_fill(e)).map(|e| area(e)).sum();
+    assert!((taken - 2.0 * 10.0 * 100.0).abs() < 20.0, "only the 10 px of each under the box, not the strips: {taken} ({r})");
+    let after: f32 = raw(&s).iter().filter(|e| is_fill(e)).map(|e| area(e)).sum();
+    assert!((after - before).abs() < 1.0, "nothing is lost: {before} → {after}");
+}

@@ -373,7 +373,7 @@ impl Assistant {
         // The document as sent with the last message, unless a newer state is given.
         let state = state.or_else(|| self.turns.iter().rev().find_map(|t| if let Turn::User { context, .. } = t { Some(context.clone()) } else { None })).unwrap_or_default();
         // The pictures attached to the last message, as files the app can look at.
-        let pictures: Vec<Picture> = self.turns.iter().rev().find_map(|t| if let Turn::User { pictures, .. } = t { Some(pictures.clone()) } else { None }).unwrap_or_default();
+        let pictures = latest_pictures(&self.turns);
         let images = crate::assistant_cli::picture_files(&pictures);
         let imports = crate::assistant_cli::import_copies(&pictures, self.files_dir.as_deref());
         let message = self.turns.iter().rev().find_map(|t| if let Turn::User { text, .. } = t { Some(text.clone()) } else { None }).unwrap_or_default();
@@ -804,6 +804,31 @@ fn files_folder(app: &App) -> Option<PathBuf> {
     app.s.path.as_deref().and_then(Path::parent).filter(|p| !p.as_os_str().is_empty()).map(Path::to_path_buf).or_else(|| crate::platform::config_dir().map(|d| d.join("Assistant files")))
 }
 
+/// The pictures the person attached most recently in this chat: a reply after them ("option 2",
+/// "now animate it") still has them.
+fn latest_pictures(turns: &[Turn]) -> Vec<Picture> {
+    turns.iter().rev().find_map(|t| if let Turn::User { pictures, .. } = t { (!pictures.is_empty()).then(|| pictures.clone()) } else { None }).unwrap_or_default()
+}
+
+/// Where files written into `dir` really land. When AniCraft runs inside another app's package
+/// (started from the Claude app, say), Windows redirects new files under AppData into that
+/// package's own folder, so a file AniCraft just wrote resolves somewhere else than `dir` does,
+/// and the folder check refuses it. A small marker file shows where writes go.
+fn landing_folder(dir: &Path) -> Option<PathBuf> {
+    let in_settings = crate::platform::config_dir().is_some_and(|c| dir.starts_with(c));
+    if !in_settings {
+        return None;
+    }
+    // i18n-exempt: a file's name on disk
+    let marker = dir.join(".landing");
+    if !marker.is_file() {
+        std::fs::write(&marker, b"").ok()?;
+    }
+    let real = std::fs::canonicalize(&marker).ok()?.parent()?.to_path_buf();
+    let same = std::fs::canonicalize(dir).ok().is_some_and(|d| d == real);
+    (!same).then_some(real)
+}
+
 /// Runs one tool on the window's document.
 fn run_tool(app: &mut App, call: &Call) -> ToolOut {
     let fail = |text: String| ToolOut { call_id: call.id.clone(), text, is_error: true, png: None };
@@ -812,7 +837,10 @@ fn run_tool(app: &mut App, call: &Call) -> ToolOut {
     if let Err(e) = std::fs::create_dir_all(&dir) {
         return fail(format!("{}: {e}", anicraft_engine::access::display(&dir)));
     }
-    let roots = match Roots::new(std::slice::from_ref(&dir), Some(&dir)) {
+    // Files may land in a redirected folder (see landing_folder): it is read and written too.
+    let landing = landing_folder(&dir);
+    let read: Vec<PathBuf> = std::iter::once(dir.clone()).chain(landing.clone()).collect();
+    let roots = match Roots::new(&read, Some(landing.as_deref().unwrap_or(&dir))) {
         Ok(r) => Arc::new(r),
         Err(e) => return fail(e),
     };
@@ -947,7 +975,7 @@ fn poll_tab(app: &mut App, ctx: &egui::Context, i: usize) {
     let state = app_turn.then(|| app_state(app));
     let look = {
         let a = &app.assistant.tabs[i];
-        let drawing = a.turns.iter().rev().find_map(|t| if let Turn::User { text, pictures, .. } = t { Some(crate::assistant_cli::wants_drawing(text, !pictures.is_empty())) } else { None }).unwrap_or(false);
+        let drawing = a.turns.iter().rev().find_map(|t| if let Turn::User { text, .. } = t { Some(crate::assistant_cli::wants_drawing(text, !latest_pictures(&a.turns).is_empty())) } else { None }).unwrap_or(false);
         app_turn && drawing && a.looks < crate::assistant_cli::LOOKS && a.rounds < crate::assistant_cli::MAX_ROUNDS && !a.outs.iter().any(|o| o.is_error)
     };
     let shot = if look { frame_png(app) } else { None };
@@ -2249,7 +2277,17 @@ fn rich(ui: &mut egui::Ui, s: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::short_name;
+    use super::{Picture, Turn, latest_pictures, short_name};
+
+    /// A reply without a picture ("option 2") still carries the picture attached before it.
+    #[test]
+    fn a_follow_up_keeps_the_picture_attached_before() {
+        let pic = Picture { name: "boy.jpg".into(), mime: "image/jpeg".into(), data: "QUJD".into() };
+        let user = |text: &str, pictures: Vec<Picture>| Turn::User { text: text.into(), context: String::new(), pictures };
+        let turns = vec![user("draw this", vec![pic.clone()]), user("option 2", vec![])];
+        assert_eq!(latest_pictures(&turns).iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["boy.jpg"]);
+        assert!(latest_pictures(&[user("hi", vec![])]).is_empty());
+    }
 
     #[test]
     fn long_file_names_are_shortened_in_the_middle() {

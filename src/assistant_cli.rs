@@ -31,13 +31,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 /// Longest one answer may take.
-const TIMEOUT: Duration = Duration::from_secs(600);
+const TIMEOUT: Duration = Duration::from_secs(1200);
 /// Rounds for one message: the first, then more to fix steps that failed or, for a drawing, to
 /// look at the frame and correct it ([`LOOKS`]).
 pub const MAX_ROUNDS: usize = 7;
 /// How many times an app is shown the frame after a drawing's steps ran, to check and correct it
 /// (or to go on, such as posing the parts it built).
-pub const LOOKS: usize = 3;
+pub const LOOKS: usize = 4;
 /// Most of the conversation sent back each time, in turns.
 const KEEP_TURNS: usize = 40;
 /// How much of an app's error output is shown.
@@ -322,8 +322,9 @@ pub fn sign_in(program: &Path, provider: &str) -> Result<(), String> {
 
 // i18n-exempt: read by the model, not shown
 const INSTRUCTIONS: &str = "You are the AI assistant inside AniCraft, a 2D animation studio, \
-answering the person in its chat panel. You can't run tools, commands or programs here, and must \
-not try: AniCraft runs the steps you write. To change the document, end your reply with exactly \
+answering the person in its chat panel. Open and look at every picture file listed below (the \
+person's pictures and the current frame): you need to see them. Apart from that you can't run \
+tools, commands or programs here, and must not try: AniCraft runs the steps you write. To change the document, end your reply with exactly \
 one fenced block like this:\n\n```anicraft-steps\n[{\"command\": \"draw.rect\", \"params\": \
 {\"x\": 10, \"y\": 10, \"w\": 50, \"h\": 40, \"fill\": \"#ff0000\"}}]\n```\n\nUse only command \
 ids from the list below, with params as their summaries describe. Frames are 0-based. Steps run \
@@ -340,31 +341,44 @@ pub const DRAWING: &str = "Drawing well:
 Draw with draw.path (SVG path data with curves: C and Q) for organic shapes such as heads, hair, \
 hands and clothes, not only ellipses and rectangles. Give fills and a darker outline \
 (stroke, stroke_width 2-3).
-- A reference picture to bring to life (\"create this\", \"animate this character\"): don't redraw it, \
-trace it, so it looks exactly like the picture, in three rounds (you are shown the frame and sent \
-the layers' ids after each):
-  1. layer.new {name: \"Body\"}, file.import {path (the file.import path below), x: 0, y: 0, \
-layer: \"active\"}, edit.select_all, modify.trace_bitmap {color_threshold: 60, min_area: 20}. The \
-picture's own pixels are now stage coordinates (it may run past the stage; that's fixed in round 3).
-  2. Cut it into parts that move, each from the Body layer: layer.select {layer: Body's id}, \
-edit.deselect, raw.select_rect {x0, y0, x1, y1} (a box around the part, in the picture's pixels: \
-each arm below the sleeve, each leg from the hip down with its shoe and its half of the shorts; the \
-head stays on the body). Keep every box on its part only, off the shirt and the other parts: start \
-an arm's box past the body's edge, in the background between them (a box that reaches into a big \
-shape already cut once takes all the rest of it). Then edit.cut, layer.new {name}, edit.paste_in_place, \
-modify.convert_to_symbol {name}, modify.transformation_point {x, y} (its joint: shoulder, elbow, \
-hip), then layer.set_properties {locked: true}: always, or the next box cuts into this part too. \
-Then on the Body layer draw.ellipse a joint cover under each joint, in the colour there (shorts at \
-the hips, skin or sleeve at the shoulders), so no gap opens when a part turns.
-  3. Unlock the part layers (layer.set_properties {layer, locked: false}), make the body a symbol \
-(layer.select {layer: Body's id, select: true}, modify.convert_to_symbol {name: \"Body\"}), then fit \
-the whole character on the stage: edit.select_all, modify.transform {a: s, b: 0, c: 0, d: s, e, f} \
-(s scales the character's box in the picture to about 85% of the stage height; e, f centre it), \
-edit.deselect. Then pose it as below. A character drawn from the front walks on the spot: \
-legs swing less (about +-12 degrees, so they don't cross) and the body bobs; one from the side \
-walks with the full swing.
-- A character drawn from scratch: build every body part that moves as its own graphic symbol on its \
-own named layer (head, torso, upper and lower arm, upper and lower leg, each side): draw the \
+- A reference picture to bring to life (a person, animal, plant or other illustrated subject): \
+never redraw it by hand: that changes faces, clothes and proportions. Two ways, both from the \
+prepared transparent PNG (the file.import path below):
+  A. Trace and cut (the default: a vector puppet that looks like the picture, with parts that turn \
+at their joints), in rounds; you are shown the frame and sent the layers' ids after each:
+  1. layer.new {name: \"Source artwork\"}, file.import {path (the exact file.import path below), \
+x: 0, y: 0, layer: \"active\"}, edit.select_all, modify.trace_bitmap {color_threshold: 60, \
+min_area: 20}. The picture's own pixels are now stage coordinates (it may run past the stage: leave \
+it so; don't move, scale or fit anything before the parts are cut: the cut boxes are read off the \
+picture's own pixels; fitting is step 3).
+  2. Cut the parts that move from that layer, reading each box off the picture: layer.select \
+{layer: its id}, edit.deselect, raw.select_rect {x0, y0, x1, y1}, edit.cut, layer.new {name}, \
+edit.paste_in_place, modify.convert_to_symbol {name}, modify.transformation_point {x, y} (its \
+joint), layer.set_properties {locked: true} (always: the next box cuts into an unlocked part too). \
+For a standing figure: each arm below the sleeve, its box starting past the body's edge in the \
+background between them; each leg from just below the shirt's hem down with its shoe and its half \
+of the shorts or skirt; the head from the neck up; boxes never overlap each other. For an animal: \
+legs, tail and head; for a vehicle: wheels and doors. Rear parts go below the body, front parts \
+above it. On the body's layer draw.ellipse {x, y, w, h, fill: the colour there, stroke: null}: a \
+joint cover under each joint with no outline (an outline shows as a ring), so no gap opens when a \
+part turns.
+  3. Unlock the part layers, make what is left a symbol (layer.select {layer, select: true}, \
+modify.convert_to_symbol), fit everything on the stage (edit.select_all, modify.transform {a: s, \
+b: 0, c: 0, d: s, e, f}: about 85% of the stage height, centred), edit.deselect. Test each joint: \
+turn every limb about 20 degrees in one block of steps; you are shown the frame; if anything else \
+moved with a limb or a part came apart, edit.undo back and cut it again; then turn them back. Then \
+pose it as below. A figure drawn from the front walks on the spot: legs swing about +-12 degrees, \
+so they don't cross, and the body bobs 6-10 px.
+  B. Warp mesh, only when the person asks to keep the picture's exact pixels or for soft bending: \
+layer.new {name: \"Character artwork\"}, file.import {path, x: 0, y: 0, layer: \"active\"}, \
+edit.select_all, fit it with modify.transform from the picture's pixel size and the stage size, \
+warp.add {resolution: 24}, warp.info. Next round, from the bounds warp.info returned: stable pins \
+first (head or chest, pelvis), then joint pins (shoulders, elbows, wrists, hips, knees, ankles) on \
+visible artwork, warp.info again; then animate with warp.pin_move on pose keyframes, small motions, \
+never stretching the face, hair or clothing.
+- An articulated subject drawn from scratch: build every independently moving part as its own \
+graphic symbol on a named layer (for a person: head, torso and limb segments; for an animal: \
+head, torso, leg segments and tail; for a machine: body and moving mechanisms): draw the \
 part, select it (layer.select {index: 0, select: true} selects the top layer's artwork) and \
 modify.convert_to_symbol {name}; then modify.transformation_point {x, y} on its joint (shoulder, \
 elbow, hip, knee) so it turns about it. layer.new puts a new layer on top (index 0); the parts \
@@ -379,7 +393,7 @@ loops). 0 contact: front leg forward heel down, back leg behind, arms opposite t
 body lowest, knees bent. 6 passing: legs together under the body; 9 up: body highest. 12 is the \
 contact on the other side (legs and arms swapped); 18 passing again. Thighs swing about \
 +-25 degrees, shins bend 0-40 degrees behind, arms swing about +-20 degrees, the body bobs 6-10 px.
-- Keep the request whole: draw the whole character before animating, and animate every part, \
+- Keep the request whole: build the complete subject before animating, and animate every part, \
 not one shape sliding along a path.";
 
 /// Namespaces an app never needs to draw or animate: files, publishing, the person's
@@ -409,6 +423,14 @@ fn catalog() -> &'static str {
     })
 }
 
+/// What a run of steps answered, cut to a size the app can read in full: a read-only step
+/// (frames.artwork, element bounds) is asked for its answer.
+fn answers(text: &str) -> String {
+    const MAX: usize = 4_000;
+    let flat: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.chars().count() > MAX { format!("{}…", flat.chars().take(MAX).collect::<String>()) } else { flat }
+}
+
 /// The conversation as the app reads it.
 fn transcript(turns: &[Turn]) -> String {
     let short = |s: &str| if s.chars().count() > 400 { format!("{}…", s.chars().take(400).collect::<String>()) } else { s.to_string() };
@@ -429,7 +451,7 @@ fn transcript(turns: &[Turn]) -> String {
             Turn::Results(outs) => {
                 for o in outs {
                     // i18n-exempt: read by the model, not shown
-                    out.push(if o.is_error { format!("AniCraft: the steps failed: {}", short(&o.text)) } else { "AniCraft: the steps ran.".into() });
+                    out.push(if o.is_error { format!("AniCraft: the steps failed: {}", short(&o.text)) } else { format!("AniCraft: the steps ran and answered: {}", answers(&o.text)) });
                 }
             }
             Turn::Note(_) => {}
@@ -449,11 +471,27 @@ pub fn prompt(state: &str, turns: &[Turn], images: &[PathBuf], imports: &[PathBu
     }
     if !imports.is_empty() {
         // i18n-exempt: read by the model, not shown
-        pictures.push_str(&format!("\n\nThe same pictures for file.import (its path), a plain background made clear so only the drawing is traced: {}", imports.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", ")));
+        let files = imports
+            .iter()
+            .map(|path| {
+                let size = std::fs::read(path)
+                    .ok()
+                    .and_then(|bytes| anicraft_doc::decode_png(&bytes))
+                    // i18n-exempt: read by the model or a command-line flag, not shown
+                    .map(|pixels| format!("; pixels: {}x{}", pixels.width, pixels.height))
+                    .unwrap_or_default();
+                let quoted = serde_json::to_string(&path.display().to_string()).unwrap_or_default();
+                // i18n-exempt: read by the model or a command-line flag, not shown
+                format!("- path: {quoted}{size}")
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        // i18n-exempt: read by the model or a command-line flag, not shown
+        pictures.push_str(&format!("\n\n## Pictures prepared for file.import\nThese copies have a plain background made clear so only the drawing is traced. Use exactly the quoted path value as file.import.path; text outside the quotes is not part of the filename.\n{files}"));
     }
     if let Some(look) = look {
         // i18n-exempt: read by the model, not shown
-        pictures.push_str(&format!("\n\n## Check your work\nYour steps ran. This picture is the current frame as it looks now: {}\nLook at it and compare it with what the person asked (and their reference picture). If something is missing, misplaced, the wrong size or colour, or doesn't look like what was asked, send steps that fix it (edit.undo takes back a step). If there is more to do, such as posing the parts you built, send those steps. If it is right and finished, answer in one sentence with no block.", look.display()));
+        pictures.push_str(&format!("\n\n## Check your work\nYour steps ran. This picture is the current frame as it looks now: {}\nLook at it and compare it with what the person asked and their reference picture. Check the whole silhouette and every joint for background remnants, missing pieces, rectangular cuts, holes, doubled or broken outlines, detached parts, wrong scale or colour, and incorrect front/behind order. Test that the subject remains recognisable and that the requested motion suits its type. If anything is wrong, send the smallest steps that fix it (edit.undo takes back a step). If there is more to do, such as posing the parts you built, send those steps. If it is right and finished, answer in one sentence with no block.", look.display()));
     }
     // i18n-exempt: read by the model, not shown
     format!("{INSTRUCTIONS}\n\n{DRAWING}\n\n## AniCraft commands (id: params)\n{}\n\n## The document now\n{state}{pictures}\n\n## The conversation so far (answer the last message)\n{}\n", catalog(), transcript(turns))
@@ -479,7 +517,8 @@ pub fn save_picture(pic: &Picture, name: &str) -> Option<PathBuf> {
 
 /// The attached pictures copied into `dir` (the folder file.import may read) as
 /// `reference-1.png` and on: PNG, with a plain background made clear ([`clear_background`]) so
-/// Trace Bitmap traces only the drawing. Each path is given with the picture's size.
+/// Trace Bitmap traces only the drawing. Returned paths are exact filenames suitable for
+/// `file.import`; display notes must never be appended to them.
 pub fn import_copies(pictures: &[Picture], dir: Option<&Path>) -> Vec<PathBuf> {
     let Some(dir) = dir else { return Vec::new() };
     if pictures.iter().all(|p| p.data.is_empty()) || std::fs::create_dir_all(dir).is_err() {
@@ -496,8 +535,7 @@ pub fn import_copies(pictures: &[Picture], dir: Option<&Path>) -> Vec<PathBuf> {
             // i18n-exempt: a file's name on disk
             let path = dir.join(format!("reference-{}.png", i + 1));
             std::fs::write(&path, out).ok()?;
-            // i18n-exempt: read by the model, not shown
-            Some(PathBuf::from(format!("{} ({}x{} px)", path.display(), px.width, px.height)))
+            Some(path)
         })
         .collect()
 }
@@ -642,6 +680,14 @@ fn claude_json(out: &str) -> Option<(String, Option<Usage>)> {
     Some((text, crate::assistant_net::usage_anthropic(&v)))
 }
 
+/// Antigravity models may encode their effort in the model id (for example
+/// `gemini-3.8-flash-high`). Passing `--effort` as well is an error, so only supply AniCraft's
+/// default when the selected model leaves the choice open.
+fn antigravity_effort(model: &str, deep: bool) -> Option<&'static str> {
+    let has_effort = model.rsplit('-').next().is_some_and(|word| matches!(word, "low" | "medium" | "high" | "xhigh" | "max"));
+    (!has_effort).then_some(if deep { "medium" } else { "low" })
+}
+
 /// `deep`: a drawing, which gets more thought (slower, but the result is much better).
 pub fn run(provider: &str, program: &Path, model: &str, prompt: String, images: &[PathBuf], deep: bool, cancel: Arc<AtomicBool>) -> Result<(String, Option<Usage>), String> {
     // Tests click every control: they never start a program, open a terminal or go online.
@@ -655,8 +701,12 @@ pub fn run(provider: &str, program: &Path, model: &str, prompt: String, images: 
     // i18n-exempt: command-line flags
     match provider {
         "claude-code" => {
-            // JSON: the answer with the tokens it used.
-            cmd.args(["-p", "--output-format", "json"]);
+            // JSON: the answer with the tokens it used. Only the Read tool (to look at the pictures)
+            // and no MCP servers: by default Claude Code loads every tool, plug-in and server the
+            // person has set up into each run, which made a round read about 190,000 tokens
+            // instead of about 56,000, and take twice as long.
+            // i18n-exempt: read by the model or a command-line flag, not shown
+            cmd.args(["-p", "--output-format", "json", "--tools", "Read", "--strict-mcp-config"]);
             if chosen {
                 cmd.args(["--model", model]);
             }
@@ -681,7 +731,12 @@ pub fn run(provider: &str, program: &Path, model: &str, prompt: String, images: 
             // AniCraft's: the request goes to a file in this empty folder, and the line says read it.
             // Its sandbox keeps it from running anything on the computer.
             // i18n-exempt: command-line flags and an instruction read by the model
-            cmd.args(["--sandbox", "--effort", if deep { "medium" } else { "low" }, "--print-timeout", "600s", "-p=Read the file anicraft-request.md in this folder and answer it exactly as it asks. Do not create, change or delete any file."]);
+            cmd.arg("--sandbox");
+            if let Some(effort) = antigravity_effort(model, deep) {
+                cmd.args(["--effort", effort]);
+            }
+            // i18n-exempt: read by the model or a command-line flag, not shown
+            cmd.args(["--print-timeout", "1200s", "-p=Read the file anicraft-request.md in this folder and answer it exactly as it asks. Do not create, change or delete any file."]);
             if chosen {
                 cmd.args(["--model", model]);
             }
@@ -723,7 +778,7 @@ pub fn run(provider: &str, program: &Path, model: &str, prompt: String, images: 
         if started.elapsed() > TIMEOUT {
             let _ = child.kill();
             let _ = child.wait();
-            return Err(tr!("the app took longer than 10 minutes").into());
+            return Err(tr!("the app took longer than 20 minutes").into());
         }
         match child.try_wait() {
             Ok(Some(s)) => break s,
@@ -776,6 +831,29 @@ mod tests {
         assert!(base64_decode("@@@@").is_none());
     }
 
+    /// The model must receive a real import filename. Dimensions or other display notes appended
+    /// to the `PathBuf` make `file.import` fail because that file does not exist.
+    #[test]
+    fn prepared_picture_paths_are_exact_import_filenames() {
+        let dir = std::env::temp_dir().join(format!("anicraft-picture-path-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let png = anicraft_doc::encode_png(2, 2, &[255; 2 * 2 * 4]).unwrap();
+        let picture = Picture { name: "child.png".into(), mime: "image/png".into(), data: anicraft_doc::base64_encode(&png) };
+
+        let imports = import_copies(&[picture], Some(&dir));
+        let expected = dir.join("reference-1.png");
+        assert_eq!(imports, [expected.clone()]);
+        assert!(expected.is_file());
+
+        let text = prompt("[state]", &[Turn::user("Animate this child")], &[], &imports, None);
+        let quoted = serde_json::to_string(&expected.display().to_string()).unwrap();
+        assert!(text.contains(&format!("path: {quoted}")));
+        assert!(text.contains("pixels: 2x2"));
+        // Only the path line: the command list itself says "px)" (camera.set's "stage px)").
+        assert!(!text.lines().any(|l| l.starts_with("- path:") && l.contains(" px)")), "display metadata must not become part of the path");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn versions_are_read_and_compared() {
         assert_eq!(version_in("codex-cli 0.39.0").as_deref(), Some("0.39.0"));
@@ -791,6 +869,18 @@ mod tests {
         assert_eq!(codex_tokens("no count"), None);
         let (text, usage) = claude_json(r#"{"type":"result","result":"Done.","usage":{"input_tokens":5,"output_tokens":7}}"#).unwrap();
         assert_eq!((text.as_str(), usage.map(Usage::all)), ("Done.", Some(12)));
+    }
+
+    /// An effort-bearing Antigravity model is the authority; a second flag would make the CLI
+    /// reject the request. Claude Code never receives an effort flag in `run`.
+    #[test]
+    fn antigravity_model_effort_is_not_overridden() {
+        assert_eq!(antigravity_effort("default", false), Some("low"));
+        assert_eq!(antigravity_effort("gemini-3.8-pro", true), Some("medium"));
+        for effort in ["low", "medium", "high", "xhigh", "max"] {
+            assert_eq!(antigravity_effort(&format!("gemini-3.8-flash-{effort}"), false), None);
+            assert_eq!(antigravity_effort(&format!("gemini-3.8-flash-{effort}"), true), None);
+        }
     }
 
     /// The app is told every command and what happened to its last steps.
@@ -826,6 +916,22 @@ mod tests {
         assert_eq!(alpha(0, 0), 0, "the background is clear");
         assert_eq!(alpha(1, 1), 255, "the drawing stays");
         assert_eq!(alpha(2, 2), 255, "white inside the drawing stays");
+    }
+
+    /// A varied edge is a scene or photograph, not a plain backdrop: background removal must not
+    /// punch arbitrary transparent holes into it.
+    #[test]
+    fn a_varied_background_is_left_intact() {
+        let mut rgba = Vec::new();
+        for y in 0..5u8 {
+            for x in 0..5u8 {
+                rgba.extend_from_slice(&[x * 40, y * 40, x.wrapping_add(y) * 20, 255]);
+            }
+        }
+        let before = rgba.clone();
+        let mut px = anicraft_doc::Pixels { width: 5, height: 5, rgba };
+        clear_background(&mut px);
+        assert_eq!(px.rgba, before);
     }
 
     /// Drawing requests (or a picture) get more thought and a look at the frame; small edits don't.
