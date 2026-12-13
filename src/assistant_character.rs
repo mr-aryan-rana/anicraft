@@ -515,7 +515,7 @@ fn crop_to_answer(picture: &Picture, answer: &str) -> Result<Vec<u8>, String> {
 fn ask(svc: &Service, provider: &str, prompt: String, files: &[PathBuf], picture: Picture, cancel: Arc<AtomicBool>) -> Result<(String, Option<Usage>), String> {
     if svc.protocol == anicraft_engine::assistant::Protocol::App {
         let program = crate::assistant_cli::find(&svc.base_url).ok_or_else(|| tr!("{app} isn't installed on this computer", app = svc.base_url.clone()).to_string())?;
-        return crate::assistant_cli::run(provider, &program, &svc.model, prompt, files, true, cancel);
+        return crate::assistant_cli::run(provider, &program, &svc.model, prompt, files, true, cancel, None, None);
     }
     // i18n-exempt: read by the model, not shown
     let system = "You label the parts of a traced picture for an animation program. Answer with JSON only.";

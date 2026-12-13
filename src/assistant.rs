@@ -72,6 +72,8 @@ pub struct Assistant {
     started: Option<std::time::Instant>,
     /// Stops the app (Claude Code, Codex, Gemini CLI) answering now.
     cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
+    /// Live logs streamed from the running assistant (tool calls, progress steps).
+    pub live_log: Arc<std::sync::Mutex<Vec<String>>>,
     /// Each app's installed and newest versions, once looked up (by service id).
     versions: std::collections::HashMap<String, AppVersions>,
     /// An app's versions being looked up.
@@ -356,6 +358,9 @@ impl Assistant {
         self.unsaved = true;
         self.show_history = false;
         self.started = Some(std::time::Instant::now());
+        if let Ok(mut l) = self.live_log.lock() {
+            l.clear();
+        }
         self.input.clear();
         self.rounds = 0;
         self.looks = 0;
@@ -368,7 +373,7 @@ impl Assistant {
         {
             let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
             self.cancel = Some(cancel.clone());
-            self.character = Some(crate::assistant_character::Job::new(text.clone(), picture.clone(), service, self.prov().id, cancel, Arc::default()));
+            self.character = Some(crate::assistant_character::Job::new(text.clone(), picture.clone(), service, self.prov().id, cancel, self.live_log.clone()));
             ctx.request_repaint();
             return;
         }
@@ -401,8 +406,10 @@ impl Assistant {
         let round = self.rounds;
         let (tx, rx) = channel();
         let ctx = ctx.clone();
+        let log_sink = self.live_log.clone();
+        let ctx_sink = ctx.clone();
         std::thread::spawn(move || {
-            let answer = crate::assistant_cli::run(id, &program, &svc.model, prompt, &images, deep, cancel).map(|(a, usage)| crate::assistant_cli::reply(&a, round, usage));
+            let answer = crate::assistant_cli::run(id, &program, &svc.model, prompt, &images, deep, cancel, Some(log_sink), Some(ctx_sink)).map(|(a, usage)| crate::assistant_cli::reply(&a, round, usage));
             let _ = tx.send(answer);
             ctx.request_repaint();
         });
@@ -414,6 +421,9 @@ impl Assistant {
     fn stop(&mut self) {
         if let Some(c) = self.cancel.take() {
             c.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        if let Ok(mut l) = self.live_log.lock() {
+            l.clear();
         }
         self.waiting = None;
         let stopped: Vec<ToolOut> = self.queue.drain(..).map(|c| ToolOut {
@@ -1266,8 +1276,10 @@ pub fn panel(app: &mut App, ui: &mut egui::Ui) {
                 ui.label(text(Type::Caption, said.as_str()));
             }
         }
-        let reserve = 112.0 + if a.attached.is_empty() { 0.0 } else { 34.0 };
-        let height = (ui.available_height() - reserve).max(100.0);
+        let input_lines = a.input.lines().count().clamp(2, 6);
+        let input_extra = (input_lines as f32 * 18.0).min(110.0) - 36.0;
+        let reserve = 112.0 + input_extra + if a.attached.is_empty() { 0.0 } else { 34.0 };
+        let height = (ui.available_height() - reserve).max(60.0);
         if a.show_extensions {
             extensions(a, ui, height, &ctx);
         } else if a.show_history {
@@ -1863,13 +1875,14 @@ fn model_menu(a: &mut Assistant, ui: &mut egui::Ui, busy: bool) {
         None => m.to_string(),
     };
     let shown = if current.is_empty() { tr!("Pick a model").to_string() } else { current.clone() };
+    let display = if current.is_empty() { tr!("Pick a model").to_string() } else if current.chars().count() > 10 { short_name(&current, 10) } else { current.clone() };
     let mut pick = current.clone();
     let recommended = net::recommended(&a.models);
-    // As wide as the row leaves (the Send button and the check mark need their room), up to 170.
-    let width = (ui.available_width() - 30.0).clamp(36.0, 170.0);
+    // As wide as the row leaves (the Send button, paste, attach, and check mark need room), up to 90.
+    let width = (ui.available_width() - 80.0).clamp(36.0, 90.0);
     ui.add_enabled_ui(!busy, |ui| {
         egui::ComboBox::from_id_salt("ai_model")
-            .selected_text(text(Type::Caption, shown))
+            .selected_text(text(Type::Caption, display))
             .width(width)
             .height(420.0)
             .show_ui(ui, |ui| {
@@ -1889,6 +1902,7 @@ fn model_menu(a: &mut Assistant, ui: &mut egui::Ui, busy: bool) {
                 }
             })
             .response
+            .on_hover_text(&shown)
             .set_name(tr!("Model"));
     });
     if pick != current {
@@ -1952,10 +1966,50 @@ fn composer(a: &mut Assistant, ui: &mut egui::Ui, ctx: &egui::Context, busy: boo
                 .on_hover_text(tr!("Sent with your message: the AI knows this layer and what you have selected, so you can say \"make this red\" or \"check it\"."));
         });
         let input_id = Id::unique("ai_input");
-        *send |= ui.memory(|m| m.has_focus(input_id)) && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
+        let has_focus = ui.memory(|m| m.has_focus(input_id));
+        *send |= has_focus && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
+        if has_focus && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::V) || i.consume_key(Modifiers::CTRL, Key::V)) {
+            if let Some(text) = crate::platform::clipboard_text() {
+                a.input.push_str(&text);
+            }
+        }
+        if has_focus && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::C) || i.consume_key(Modifiers::CTRL, Key::C)) {
+            if !a.input.is_empty() {
+                ui.ctx().copy_text(a.input.clone());
+            }
+        }
         let hint = tr!("Ask {app} to draw or animate…", app = crate::i18n::t(a.prov().short));
-        ui.add(TextEdit::multiline(&mut a.input).id(input_id).frame(egui::Frame::NONE).hint_text(hint).desired_rows(2).desired_width(f32::INFINITY))
-            .set_name(tr!("Message to the assistant"));
+        let input_rows = a.input.lines().count().clamp(2, 6);
+        let max_input_h = (input_rows as f32 * 18.0 + 8.0).min(110.0);
+        let edit = egui::ScrollArea::vertical()
+            .id_salt("ai_input_scroll")
+            .max_height(max_input_h)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                ui.add(TextEdit::multiline(&mut a.input).id(input_id).frame(egui::Frame::NONE).hint_text(hint).desired_rows(2).desired_width(f32::INFINITY))
+            })
+            .inner;
+        edit.set_name(tr!("Message to the assistant"));
+        edit.context_menu(|ui| {
+            if ui.button(tr!("Paste")).clicked() {
+                if let Some(clip) = crate::platform::clipboard_text() {
+                    a.input.push_str(&clip);
+                }
+                ui.close();
+            }
+            if ui.add_enabled(!a.input.is_empty(), egui::Button::new(tr!("Copy"))).clicked() {
+                ui.ctx().copy_text(a.input.clone());
+                ui.close();
+            }
+            if ui.add_enabled(!a.input.is_empty(), egui::Button::new(tr!("Cut"))).clicked() {
+                ui.ctx().copy_text(std::mem::take(&mut a.input));
+                ui.close();
+            }
+            if ui.add_enabled(!a.input.is_empty(), egui::Button::new(tr!("Clear"))).clicked() {
+                a.input.clear();
+                ui.close();
+            }
+        });
         ui.horizontal(|ui| {
             let pictures = a.prov().pictures || a.prov().protocol == Protocol::App;
             let tip = if pictures { tr!("Attach a picture or the current frame") } else { tr!("This service is sent text only: no pictures") };
@@ -1968,6 +2022,17 @@ fn composer(a: &mut Assistant, ui: &mut egui::Ui, ctx: &egui::Context, busy: boo
                     *frame_now = true;
                 }
             });
+            let paste_btn = ui.add_enabled_ui(!busy, |ui| icon_button(ui, tr!("Paste from clipboard"), None, Icon::Copy)).inner;
+            if paste_btn.clicked() {
+                if let Some(clip) = crate::platform::clipboard_text() {
+                    if a.input.is_empty() {
+                        a.input = clip;
+                    } else {
+                        a.input.push('\n');
+                        a.input.push_str(&clip);
+                    }
+                }
+            }
             // From the right: Send (or Stop), then the model in the room that is left.
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if busy {
@@ -2069,6 +2134,33 @@ fn working_label(ui: &mut egui::Ui, what: &str, since: Option<std::time::Instant
     let line = if secs > 0 { format!("{what}{dots:<3} {secs}s") } else { format!("{what}{dots}") };
     ui.label(text(Type::Caption, line).color(T.text_dim.gamma_multiply(pulse)));
     ui.ctx().request_repaint_after(std::time::Duration::from_millis(120));
+}
+
+/// Shows what the assistant is doing, with an expandable log of live steps.
+fn show_working_progress(ui: &mut egui::Ui, what: &str, since: Option<std::time::Instant>, log: &Arc<std::sync::Mutex<Vec<String>>>) {
+    working_label(ui, what, since);
+    if let Ok(entries) = log.lock() {
+        if !entries.is_empty() {
+            ui.add_space(4.0);
+            let count = entries.len();
+            egui::CollapsingHeader::new(text(Type::Caption, tr!("Live activity ({n})", n = count)))
+                .id_salt("assistant_live_working_log")
+                .default_open(true)
+                .show(ui, |ui| {
+                    egui::Frame::NONE
+                        .fill(T.header)
+                        .corner_radius(T.rc())
+                        .inner_margin(egui::Margin::symmetric(8, 6))
+                        .show(ui, |ui| {
+                            egui::ScrollArea::vertical().max_height(140.0).stick_to_bottom(true).show(ui, |ui| {
+                                for line in entries.iter() {
+                                    ui.label(text(Type::Caption, format!("• {line}")).color(T.text_dim));
+                                }
+                            });
+                        });
+                });
+        }
+    }
 }
 
 /// A token count as people read it: 1,234.
@@ -2189,7 +2281,12 @@ fn conversation(a: &mut Assistant, ui: &mut egui::Ui, height: f32, send: &mut bo
                                         ui.add(egui::Label::new(text(Type::Caption, short_name(&pic.name, 26))).truncate()).on_hover_text(pic.name.as_str());
                                     });
                                 }
-                                ui.add(egui::Label::new(text(Type::Body, *said)).wrap());
+                                ui.horizontal(|ui| {
+                                    ui.add(egui::Label::new(text(Type::Body, *said)).wrap().selectable(true));
+                                    if icon_button(ui, tr!("Copy"), None, Icon::Copy).clicked() {
+                                        ui.ctx().copy_text(said.to_string());
+                                    }
+                                });
                             });
                         });
                     });
@@ -2215,7 +2312,7 @@ fn conversation(a: &mut Assistant, ui: &mut egui::Ui, height: f32, send: &mut bo
                     // Still working on this answer: say so under it, not as another answer.
                     let working = busy && i == last;
                     if working {
-                        working_label(ui, if a.queue.is_empty() { tr!("Thinking") } else { tr!("Working on your document") }, a.started);
+                        show_working_progress(ui, if a.queue.is_empty() { tr!("Thinking") } else { tr!("Working on your document") }, a.started, &a.live_log);
                     }
                     if !texts.is_empty() || !calls.is_empty() || usage.is_some() {
                         ui.horizontal(|ui| {
@@ -2260,7 +2357,7 @@ fn conversation(a: &mut Assistant, ui: &mut egui::Ui, height: f32, send: &mut bo
             let started = a.started;
             ui.add_space(10.0);
             answer_header(ui, a.prov());
-            working_label(ui, tr!("Thinking"), started);
+            show_working_progress(ui, tr!("Thinking"), started, &a.live_log);
         }
     });
 }
@@ -2278,7 +2375,7 @@ fn rich(ui: &mut egui::Ui, s: &str) {
             continue;
         }
         if in_code {
-            ui.label(text(Type::Path, t));
+            ui.add(egui::Label::new(text(Type::Path, t)).selectable(true));
             continue;
         }
         if lead.is_empty() {
@@ -2318,7 +2415,7 @@ fn rich(ui: &mut egui::Ui, s: &str) {
                 }
             }
         }
-        ui.label(job);
+        ui.add(egui::Label::new(job).selectable(true));
     }
 }
 

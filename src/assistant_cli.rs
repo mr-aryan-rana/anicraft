@@ -347,8 +347,8 @@ prepared transparent PNG (the file.import path below):
   A. Trace and cut (the default: a vector puppet that looks like the picture, with parts that turn \
 at their joints), in rounds; you are shown the frame and sent the layers' ids after each:
   1. layer.new {name: \"Source artwork\"}, file.import {path (the exact file.import path below), \
-x: 0, y: 0, layer: \"active\"}, edit.select_all, modify.trace_bitmap {color_threshold: 60, \
-min_area: 20}. The picture's own pixels are now stage coordinates (it may run past the stage: leave \
+x: 0, y: 0, layer: \"active\"}, edit.select_all, modify.trace_bitmap {color_threshold: 40, \
+min_area: 16, curve_fit: \"tight\"}. The picture's own pixels are now stage coordinates (it may run past the stage: leave \
 it so; don't move, scale or fit anything before the parts are cut: the cut boxes are read off the \
 picture's own pixels; fitting is step 3).
   2. Cut the parts that move from that layer, reading each box off the picture: layer.select \
@@ -376,13 +376,19 @@ warp.add {resolution: 24}, warp.info. Next round, from the bounds warp.info retu
 first (head or chest, pelvis), then joint pins (shoulders, elbows, wrists, hips, knees, ankles) on \
 visible artwork, warp.info again; then animate with warp.pin_move on pose keyframes, small motions, \
 never stretching the face, hair or clothing.
-- An articulated subject drawn from scratch: build every independently moving part as its own \
-graphic symbol on a named layer (for a person: head, torso and limb segments; for an animal: \
-head, torso, leg segments and tail; for a machine: body and moving mechanisms): draw the \
-part, select it (layer.select {index: 0, select: true} selects the top layer's artwork) and \
-modify.convert_to_symbol {name}; then modify.transformation_point {x, y} on its joint (shoulder, \
-elbow, hip, knee) so it turns about it. layer.new puts a new layer on top (index 0); the parts \
-behind (the far arm and leg) go on layers below.
+- An articulated subject (character, person, animal, bird): NEVER draw everything on one layer. \
+Every animatable part MUST be drawn on its own separate named layer with layer.new, converted to a \
+graphic symbol (modify.convert_to_symbol {name}), and given a transformation point at its pivot joint \
+(modify.transformation_point {x, y}):\n  \
+* For a human/cartoon character (ordered from back to front):\n    \
+- Far limbs (behind body): 'Far upper arm', 'Far forearm', 'Far hand', 'Far thigh', 'Far shin', 'Far foot/shoe'.\n    \
+- Torso/Body: 'Body'.\n    \
+- Near leg: 'Near thigh', 'Near shin', 'Near foot/shoe'.\n    \
+- Head & facial features (each on its own separate layer for expressions & lip sync): 'Head base', 'Mouth', 'Nose', 'Eyes', 'Eyebrows', 'Hair'.\n    \
+- Near arm: 'Near upper arm', 'Near forearm' (mid-hand), 'Near hand' (palm with fingers).\n  \
+* For an animal or bird:\n    \
+- 'Tail', 'Far legs/wing', 'Torso/Body', 'Near legs/wing', 'Neck', 'Head', 'Snout/Beak', 'Eyes', 'Ears/Crest'.\n  \
+* Joints: Always set modify.transformation_point {x, y} on each part's joint (shoulder, elbow, wrist, hip, knee, ankle, neck, jaw) so it rotates cleanly without dislocating.
 - Then pose it, in a later round (you'll be sent the layers' ids): timeline.insert_frame \
 {all_layers: true, frame: last}; for each part and pose keyframe: timeline.insert_keyframe \
 {layer, frame}, timeline.goto {frame}, layer.select {layer, select: true}, element.set_transform \
@@ -410,8 +416,8 @@ fn catalog() -> &'static str {
     C.get_or_init(|| {
         anicraft_engine::commands()
             .iter()
-            // file.import stays: a reference picture goes on the stage to draw over.
-            .filter(|c| c.id != "view.assistant" && (c.id == "file.import" || !LEFT_OUT.contains(&c.id.split('.').next().unwrap_or(""))))
+            // file.import and raw.select_rect stay: a reference picture goes on the stage to draw over and cut parts.
+            .filter(|c| c.id != "view.assistant" && (c.id == "file.import" || c.id == "raw.select_rect" || !LEFT_OUT.contains(&c.id.split('.').next().unwrap_or(""))))
             .filter(|c| !c.id.starts_with("view.") || c.mutates)
             .map(|c| {
                 let summary: String = c.params.chars().take(SUMMARY_CHARS).collect();
@@ -688,11 +694,108 @@ fn antigravity_effort(model: &str, deep: bool) -> Option<&'static str> {
     (!has_effort).then_some(if deep { "medium" } else { "low" })
 }
 
+/// Polls recent transcript entries from Antigravity's trajectory folder to stream live steps into `live_log`.
+fn check_antigravity_progress(
+    last_seen_step: &mut usize,
+    live_log: &Option<Arc<std::sync::Mutex<Vec<String>>>>,
+    ctx: &Option<egui::Context>,
+) {
+    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from);
+    let Some(h) = home else { return };
+    let brain_dir = h.join(".gemini").join("antigravity-cli").join("brain");
+    let Ok(entries) = std::fs::read_dir(&brain_dir) else { return };
+
+    let mut newest_file: Option<PathBuf> = None;
+    let mut newest_time = std::time::SystemTime::UNIX_EPOCH;
+
+    for entry in entries.flatten() {
+        let p = entry.path().join(".system_generated").join("logs").join("transcript.jsonl");
+        if let Ok(meta) = p.metadata() {
+            if let Ok(mtime) = meta.modified() {
+                if mtime > newest_time {
+                    if let Ok(elapsed) = mtime.elapsed() {
+                        if elapsed.as_secs() < 1800 {
+                            newest_time = mtime;
+                            newest_file = Some(p);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let Some(path) = newest_file else { return };
+    let Ok(content) = std::fs::read_to_string(&path) else { return };
+
+    let mut new_lines = Vec::new();
+    for line in content.lines() {
+        let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
+        let step = v.get("step_index").and_then(|s| s.as_u64()).unwrap_or(0) as usize;
+        if step > *last_seen_step {
+            *last_seen_step = step;
+            let mut desc = String::new();
+            if let Some(calls) = v.get("tool_calls").and_then(|c| c.as_array()) {
+                for c in calls {
+                    if let Some(summary) = c.get("args").and_then(|a| a.get("toolSummary")).and_then(|s| s.as_str()) {
+                        let clean = summary.trim_matches('"').trim();
+                        if !clean.is_empty() {
+                            desc = clean.to_string();
+                            break;
+                        }
+                    } else if let Some(name) = c.get("name").and_then(|n| n.as_str()) {
+                        desc = name.to_string();
+                        break;
+                    }
+                }
+            } else if let Some(text) = v.get("content").and_then(|c| c.as_str()) {
+                let first = text.lines().next().unwrap_or("").trim();
+                if !first.is_empty() && !first.starts_with("```") {
+                    desc = first.to_string();
+                }
+            }
+            if !desc.is_empty() {
+                let short: String = desc.chars().take(80).collect();
+                new_lines.push(format!("Step {step}: {short}"));
+            }
+        }
+    }
+
+    if !new_lines.is_empty() {
+        if let Some(log) = live_log {
+            if let Ok(mut l) = log.lock() {
+                l.extend(new_lines);
+            }
+            if let Some(c) = ctx {
+                c.request_repaint();
+            }
+        }
+    }
+}
+
 /// `deep`: a drawing, which gets more thought (slower, but the result is much better).
-pub fn run(provider: &str, program: &Path, model: &str, prompt: String, images: &[PathBuf], deep: bool, cancel: Arc<AtomicBool>) -> Result<(String, Option<Usage>), String> {
+pub fn run(
+    provider: &str,
+    program: &Path,
+    model: &str,
+    prompt: String,
+    images: &[PathBuf],
+    deep: bool,
+    cancel: Arc<AtomicBool>,
+    live_log: Option<Arc<std::sync::Mutex<Vec<String>>>>,
+    ctx: Option<egui::Context>,
+) -> Result<(String, Option<Usage>), String> {
     // Tests click every control: they never start a program, open a terminal or go online.
     if cfg!(test) {
         return Err(String::new());
+    }
+    if let Some(log) = &live_log {
+        if let Ok(mut l) = log.lock() {
+            l.clear();
+            l.push(tr!("Started assistant background task...").into());
+        }
+        if let Some(c) = &ctx {
+            c.request_repaint();
+        }
     }
     let dir = work_dir()?;
     let mut cmd = command(program);
@@ -757,11 +860,32 @@ pub fn run(provider: &str, program: &Path, model: &str, prompt: String, images: 
             let _ = s.write_all(prompt.as_bytes());
         }
     });
-    let read_all = |pipe: Option<Box<dyn Read + Send>>| {
+    let log_c = live_log.clone();
+    let ctx_c = ctx.clone();
+    let read_all = move |pipe: Option<Box<dyn Read + Send>>| {
+        let log = log_c.clone();
+        let ctx = ctx_c.clone();
         std::thread::spawn(move || {
             let mut buf = String::new();
-            if let Some(mut p) = pipe {
-                let _ = p.read_to_string(&mut buf);
+            if let Some(p) = pipe {
+                let reader = std::io::BufReader::new(p);
+                for line in std::io::BufRead::lines(reader).flatten() {
+                    buf.push_str(&line);
+                    buf.push('\n');
+                    let t = line.trim();
+                    if !t.is_empty() && !t.starts_with("```") && !t.starts_with("{\"") && !t.starts_with('[') {
+                        if let Some(l) = &log {
+                            if let Ok(mut list) = l.lock() {
+                                if list.len() < 120 {
+                                    list.push(t.to_string());
+                                }
+                            }
+                            if let Some(c) = &ctx {
+                                c.request_repaint();
+                            }
+                        }
+                    }
+                }
             }
             buf
         })
@@ -769,6 +893,8 @@ pub fn run(provider: &str, program: &Path, model: &str, prompt: String, images: 
     let out = read_all(child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
     let err = read_all(child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
     let started = Instant::now();
+    let mut last_seen_step = 0usize;
+    let mut last_poll = Instant::now();
     let status = loop {
         if cancel.load(Ordering::Relaxed) {
             let _ = child.kill();
@@ -782,7 +908,13 @@ pub fn run(provider: &str, program: &Path, model: &str, prompt: String, images: 
         }
         match child.try_wait() {
             Ok(Some(s)) => break s,
-            Ok(None) => std::thread::sleep(Duration::from_millis(100)),
+            Ok(None) => {
+                if provider == "antigravity" && last_poll.elapsed() >= Duration::from_millis(300) {
+                    last_poll = Instant::now();
+                    check_antigravity_progress(&mut last_seen_step, &live_log, &ctx);
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
             Err(e) => return Err(e.to_string()),
         }
     };

@@ -4124,9 +4124,27 @@ impl App {
         if own {
             return false;
         }
-        let Some(image) = platform::clipboard_image() else { return false };
-        self.paste_image(&image);
-        true
+        if let Some(image) = platform::clipboard_image() {
+            self.paste_image(&image);
+            return true;
+        }
+        if let Some(text) = platform::clipboard_text().filter(|t| !t.trim().is_empty()) {
+            let trimmed = text.trim();
+            if trimmed.starts_with("<svg") && trimmed.ends_with("</svg>") {
+                let dir = std::env::temp_dir().join(format!("anicraft-svg-{}", std::process::id()));
+                let path = dir.join("pasted.svg");
+                if std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&path, &text)).is_ok() {
+                    let _ = self.s.execute("file.import", &serde_json::json!({"path": path.display().to_string()}));
+                    return true;
+                }
+            } else {
+                let c = self.view_center_stage();
+                if self.run("text.create", serde_json::json!({"text": text, "x": c.x, "y": c.y})).is_some() {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     /// Places `image` in the middle of the view as a bitmap, in the Library too (as an image
